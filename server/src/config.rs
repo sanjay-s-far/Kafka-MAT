@@ -1,82 +1,22 @@
-//! Settings come from `configuration.json`. An environment variable with the same name as a key
-//! wins over the file. See `docs/configuration.md`.
+//! Every setting comes from one file, `config.yaml`. `docs/configuration-cheat-sheet.md` explains each key.
+//! A value written as `env:NAME` is read from the environment variable NAME, which keeps secrets out of the file.
 
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
+use serde_yaml_ng::Value;
 
-pub const DEFAULT_PATH: &str = "configuration.json";
-
-/// One list of names drives the file's keys, the environment overrides and the `env:` references.
-macro_rules! keys {
-    ($name:ident { $($field:ident = $key:literal),+ $(,)? } $($extra:tt)*) => {
-        #[derive(Deserialize, Default)]
-        #[serde(deny_unknown_fields)]
-        struct $name {
-            $(#[serde(default, rename = $key)] $field: Option<String>,)+
-            $($extra)*
-        }
-
-        impl $name {
-            /// Resolves `env:` references, then lets `env` override. Empty text means "not set".
-            fn resolve(&mut self, env: &dyn Fn(&str) -> Option<String>, overridable: bool) -> Result<()> {
-                $(
-                    if let Some(v) = overridable.then(|| env($key)).flatten().filter(|v| !v.is_empty()) {
-                        self.$field = Some(v);
-                    } else if let Some(name) = self.$field.as_deref().and_then(|v| v.strip_prefix("env:")) {
-                        self.$field = Some(env(name).with_context(|| format!("environment variable {name} is not set (used by {})", $key))?);
-                    }
-                    self.$field = self.$field.take().filter(|v| !v.is_empty());
-                )+
-                Ok(())
-            }
-        }
-    };
-}
-
-keys!(RawCluster {
-    id = "KAFKA_CLUSTER_ID",
-    name = "KAFKA_CLUSTER_NAME",
-    environment = "KAFKA_CLUSTER_ENVIRONMENT",
-    kind = "KAFKA_CLUSTER_TYPE",
-    bootstrap = "KAFKA_BOOTSTRAP_URL",
-    schema_registry = "KAFKA_SCHEMA_REGISTRY_URL",
-    security_protocol = "KAFKA_SECURITY_PROTOCOL",
-    sasl_mechanism = "KAFKA_SASL_MECHANISM",
-    sasl_username = "KAFKA_SASL_USERNAME",
-    sasl_password = "KAFKA_SASL_PASSWORD",
-    ssl_ca_location = "KAFKA_SSL_CA_LOCATION",
-    gcp_principal = "KAFKA_GCP_AUTH_PRINCIPAL",
-} #[serde(default, rename = "KAFKA_PROPERTIES")] properties: BTreeMap<String, String>,);
-
-keys!(RawConfig {
-    listen = "KMAT_LISTEN",
-    mode = "KMAT_MODE",
-    database_url = "KMAT_DATABASE_URL",
-    login = "KMAT_LOGIN",
-    username = "KMAT_USERNAME",
-    password = "KMAT_PASSWORD",
-    smtp_url = "KMAT_SMTP_URL",
-    smtp_username = "KMAT_SMTP_USERNAME",
-    smtp_password = "KMAT_SMTP_PASSWORD",
-    email_from = "KMAT_EMAIL_FROM",
-    webex_bot_token = "KMAT_WEBEX_BOT_TOKEN",
-} #[serde(default, rename = "KAFKA_CLUSTERS")] clusters: Vec<RawCluster>,);
+pub const DEFAULT_PATH: &str = "config.yaml";
 
 pub struct Config {
-    /// The file that was asked for, and whether it was there.
+    /// The file the settings were read from.
     pub path: String,
-    pub file_found: bool,
     pub listen: Option<String>,
-    /// "flexi" or "realtime". Unset means flexi with a database URL, otherwise realtime.
-    pub mode: Option<String>,
-    /// postgres://user:password@host:5432/database, used by Flexi mode.
-    pub database_url: Option<String>,
-    /// KMAT_LOGIN is "enabled". The username and password are then both set.
-    pub login: bool,
-    pub username: Option<String>,
-    pub password: Option<String>,
+    /// PostgreSQL. Set in Flexi mode, absent in Realtime mode.
+    pub database: Option<Database>,
+    /// Set when sign-in is enabled.
+    pub login: Option<(String, String)>,
     pub smtp_url: Option<String>,
     pub smtp_username: Option<String>,
     pub smtp_password: Option<String>,
@@ -84,6 +24,17 @@ pub struct Config {
     /// Access token of the Webex bot that sends alerts.
     pub webex_bot_token: Option<String>,
     pub clusters: Vec<ClusterConfig>,
+}
+
+#[derive(Debug)]
+pub struct Database {
+    pub host: String,
+    pub port: u16,
+    pub name: String,
+    pub username: String,
+    pub password: Option<String>,
+    pub ssl_mode: String,
+    pub ssl_root_certificate: Option<String>,
 }
 
 #[derive(Clone)]
@@ -95,186 +46,379 @@ pub struct ClusterConfig {
     pub kind: String,
     pub bootstrap: String,
     pub schema_registry: Option<String>,
-    pub gcp_principal: Option<String>,
-    /// librdkafka properties, including those from the named KAFKA_SASL_* and similar keys.
+    /// Set for the type gcp.
+    pub gcp: Option<GcpConfig>,
+    /// librdkafka properties, including those from the named `security` keys.
     pub properties: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GcpConfig {
+    pub auth: GcpAuth,
+}
+
+#[derive(Clone, Debug)]
+pub enum GcpAuth {
+    /// The service account of the pod or machine. The email is found automatically unless given.
+    WorkloadIdentity { service_account: Option<String> },
+    /// The JSON key file of a service account.
+    ServiceAccountKey { file: String },
+}
+
+type Env<'e> = &'e dyn Fn(&str) -> Option<String>;
+
+/// The file as written. Unknown and repeated keys are errors, so a typing mistake is never ignored.
+/// Every section and value is optional here, because an empty one means "not set".
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    server: Option<RawServer>,
+    database: Option<RawDatabase>,
+    sign_in: Option<RawSignIn>,
+    email: Option<RawEmail>,
+    webex: Option<RawWebex>,
+    clusters: Option<Vec<RawCluster>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawServer {
+    mode: Option<String>,
+    listen: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawDatabase {
+    host: Option<String>,
+    port: Option<u16>,
+    name: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
+    ssl_mode: Option<String>,
+    ssl_root_certificate: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawSignIn {
+    enabled: Option<bool>,
+    username: Option<String>,
+    password: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawEmail {
+    smtp_url: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
+    from: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawWebex {
+    bot_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCluster {
+    id: Option<String>,
+    name: Option<String>,
+    environment: Option<String>,
+    r#type: Option<String>,
+    bootstrap_servers: Option<String>,
+    schema_registry_url: Option<String>,
+    security: Option<RawSecurity>,
+    gcp: Option<RawGcp>,
+    properties: Option<BTreeMap<String, Value>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawSecurity {
+    protocol: Option<String>,
+    sasl_mechanism: Option<String>,
+    sasl_username: Option<String>,
+    sasl_password: Option<String>,
+    ca_certificate: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawGcp {
+    auth: Option<String>,
+    credentials_file: Option<String>,
+    service_account: Option<String>,
+}
+
+/// Resolves an `env:NAME` reference. Empty means "not set".
+fn value(raw: Option<String>, key: &str, env: Env) -> Result<Option<String>> {
+    let Some(text) = raw else { return Ok(None) };
+    let text = match text.trim().strip_prefix("env:") {
+        Some(name) => env(name).with_context(|| format!("environment variable {name} is not set (used by {key})"))?,
+        None => text.trim().to_string(),
+    };
+    Ok(Some(text).filter(|t| !t.is_empty()))
+}
+
+fn required(raw: Option<String>, key: &str, env: Env) -> Result<String> {
+    value(raw, key, env)?.with_context(|| format!("{key} is required"))
 }
 
 impl Config {
     pub fn flexi(&self) -> bool {
-        self.mode.as_deref() != Some("realtime") && self.database_url.is_some()
+        self.database.is_some()
     }
 
     pub fn load() -> Result<Self> {
         let path = std::env::var("KMAT_CONFIG").unwrap_or_else(|_| DEFAULT_PATH.into());
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => Some(text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e).with_context(|| format!("cannot read {path}")),
-        };
-        Self::parse(path, text.as_deref(), &|name| std::env::var(name).ok())
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("cannot read {path}. Every setting comes from this file; KMAT_CONFIG names another location"))?;
+        Self::parse(path, &text, &|name| std::env::var(name).ok())
     }
 
-    fn parse(path: String, text: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Result<Self> {
-        let mut raw: RawConfig = match text {
-            Some(text) => serde_json::from_str(text).with_context(|| format!("cannot parse {path}"))?,
-            None => RawConfig::default(),
+    fn parse(path: String, text: &str, env: Env) -> Result<Self> {
+        // Earlier versions took these from the environment. Ignoring them would leave a protected server open.
+        for old in ["KMAT_BASIC_AUTH", "KMAT_LOGIN"] {
+            ensure!(env(old).is_none_or(|v| v.is_empty()), "{old} is no longer read: set sign_in.enabled in {path} and unset the variable");
+        }
+        let problem = format!("cannot use {path}");
+        serde_yaml_ng::from_str(text).map_err(Into::into).and_then(|raw| Self::read(path, raw, env)).context(problem)
+    }
+
+    fn read(path: String, raw: RawConfig, env: Env) -> Result<Self> {
+        let server = raw.server.unwrap_or_default();
+        let db = raw.database.unwrap_or_default();
+        let database = match required(server.mode, "server.mode", env)?.as_str() {
+            // The section may stay filled in, so that a mode change is a one-word edit.
+            "realtime" => None,
+            "flexi" => Some(Database {
+                host: required(db.host, "database.host", env)?,
+                port: db.port.unwrap_or(5432),
+                name: required(db.name, "database.name", env)?,
+                username: required(db.username, "database.username", env)?,
+                password: value(db.password, "database.password", env)?,
+                ssl_mode: match value(db.ssl_mode, "database.ssl_mode", env)?.unwrap_or_else(|| "prefer".into()) {
+                    m if ["disable", "prefer", "require", "verify-ca", "verify-full"].contains(&m.as_str()) => m,
+                    m => bail!("database.ssl_mode must be disable, prefer, require, verify-ca or verify-full, got \"{m}\""),
+                },
+                ssl_root_certificate: value(db.ssl_root_certificate, "database.ssl_root_certificate", env)?,
+            }),
+            other => bail!("server.mode must be \"flexi\" or \"realtime\", got \"{other}\""),
         };
-        raw.resolve(env, true)?;
-        if let Some(m) = &raw.mode {
-            if m != "flexi" && m != "realtime" {
-                bail!("KMAT_MODE must be \"flexi\" or \"realtime\", got \"{m}\"");
-            }
-        }
-        if raw.mode.as_deref() == Some("flexi") && raw.database_url.is_none() {
-            bail!("Flexi mode needs PostgreSQL: set KMAT_DATABASE_URL, or set KMAT_MODE to \"realtime\"");
-        }
-        // Ignoring the old setting would leave a protected server open.
-        if env("KMAT_BASIC_AUTH").is_some_and(|v| !v.is_empty()) {
-            bail!("KMAT_BASIC_AUTH was replaced: set KMAT_LOGIN=enabled, KMAT_USERNAME and KMAT_PASSWORD");
-        }
-        let login = match raw.login.as_deref() {
-            None | Some("disabled") => false,
-            Some("enabled") => true,
-            Some(other) => bail!("KMAT_LOGIN must be \"enabled\" or \"disabled\", got \"{other}\""),
+
+        let sign_in = raw.sign_in.unwrap_or_default();
+        let login = if sign_in.enabled.unwrap_or(false) {
+            Some((required(sign_in.username, "sign_in.username", env)?, required(sign_in.password, "sign_in.password", env)?))
+        } else {
+            None
         };
-        if login && (raw.username.is_none() || raw.password.is_none()) {
-            bail!("KMAT_LOGIN is enabled, so set both KMAT_USERNAME and KMAT_PASSWORD");
-        }
-        // With no cluster in the file, KAFKA_* variables can still describe one.
-        if raw.clusters.is_empty() {
-            raw.clusters.push(RawCluster::default());
-        }
 
         let mut clusters = Vec::new();
         let mut ids = HashSet::new();
-        for (i, mut c) in raw.clusters.into_iter().enumerate() {
-            // Plain KAFKA_* variables describe the first cluster only. Others use "env:NAME".
-            c.resolve(env, i == 0)?;
-            for v in c.properties.values_mut() {
-                if let Some(name) = v.strip_prefix("env:") {
-                    *v = env(name).with_context(|| format!("environment variable {name} is not set (used by KAFKA_PROPERTIES)"))?;
-                }
-            }
-            let kind = c.kind.unwrap_or_else(|| if c.bootstrap.is_some() { "apache" } else { "demo" }.into());
-            ensure!(
-                ["apache", "confluent", "gcp", "compatible", "demo"].contains(&kind.as_str()),
-                "KAFKA_CLUSTER_TYPE must be apache, confluent, gcp, compatible or demo, got \"{kind}\""
-            );
-            let demo = kind == "demo";
-            let id = c.id.unwrap_or_else(|| match (demo, i) {
-                (true, 0) => "demo".into(),
-                (false, 0) => "local".into(),
-                _ => format!("cluster-{}", i + 1),
-            });
-            ensure!(ids.insert(id.clone()), "two clusters have the KAFKA_CLUSTER_ID \"{id}\"");
-            ensure!(demo || c.bootstrap.is_some(), "cluster {id}: KAFKA_BOOTSTRAP_URL is required");
-            let mut properties = c.properties;
-            for (key, value) in [
-                ("security.protocol", c.security_protocol),
-                ("sasl.mechanisms", c.sasl_mechanism),
-                ("sasl.username", c.sasl_username),
-                ("sasl.password", c.sasl_password),
-                ("ssl.ca.location", c.ssl_ca_location),
-            ] {
-                if let Some(value) = value {
-                    properties.insert(key.into(), value);
-                }
-            }
-            clusters.push(ClusterConfig {
-                name: c.name.unwrap_or_else(|| if demo { "Demo shop cluster".into() } else { id.clone() }),
-                environment: c.environment.unwrap_or_else(|| if demo { "demo".into() } else { String::new() }),
-                bootstrap: c.bootstrap.unwrap_or_default(),
-                schema_registry: c.schema_registry,
-                gcp_principal: c.gcp_principal,
-                properties,
-                kind,
-                id,
-            });
+        for (i, c) in raw.clusters.unwrap_or_default().into_iter().enumerate() {
+            let c = cluster(i + 1, c, env)?;
+            ensure!(ids.insert(c.id.clone()), "two clusters have the id \"{}\"", c.id);
+            clusters.push(c);
         }
+        ensure!(!clusters.is_empty(), "clusters needs at least one entry");
 
+        let email = raw.email.unwrap_or_default();
         Ok(Config {
-            file_found: text.is_some(),
             path,
-            listen: raw.listen,
-            mode: raw.mode,
-            database_url: raw.database_url,
+            listen: value(server.listen, "server.listen", env)?,
+            database,
             login,
-            username: raw.username,
-            password: raw.password,
-            smtp_url: raw.smtp_url,
-            smtp_username: raw.smtp_username,
-            smtp_password: raw.smtp_password,
-            email_from: raw.email_from,
-            webex_bot_token: raw.webex_bot_token,
+            smtp_url: value(email.smtp_url, "email.smtp_url", env)?,
+            smtp_username: value(email.username, "email.username", env)?,
+            smtp_password: value(email.password, "email.password", env)?,
+            email_from: value(email.from, "email.from", env)?,
+            webex_bot_token: value(raw.webex.unwrap_or_default().bot_token, "webex.bot_token", env)?,
             clusters,
         })
     }
 }
 
+fn cluster(number: usize, c: RawCluster, env: Env) -> Result<ClusterConfig> {
+    let id = required(c.id, &format!("id of cluster {number}"), env)?;
+    let key = |name: &str| format!("{name} of cluster {id}");
+    let kind = required(c.r#type, &key("type"), env)?;
+    ensure!(
+        ["apache", "confluent", "gcp", "compatible", "demo"].contains(&kind.as_str()),
+        "{} must be apache, confluent, gcp, compatible or demo, got \"{kind}\"",
+        key("type")
+    );
+    let bootstrap = value(c.bootstrap_servers, &key("bootstrap_servers"), env)?;
+    ensure!(kind == "demo" || bootstrap.is_some(), "{} is required", key("bootstrap_servers"));
+
+    let g = c.gcp.unwrap_or_default();
+    let auth = value(g.auth, &key("gcp.auth"), env)?;
+    let file = value(g.credentials_file, &key("gcp.credentials_file"), env)?;
+    let service_account = value(g.service_account, &key("gcp.service_account"), env)?;
+    // Values that would have no effect are errors, so nobody believes they are in use.
+    let gcp = if kind == "gcp" {
+        let auth = match auth.as_deref() {
+            None | Some("workload_identity") => {
+                ensure!(file.is_none(), "{} is used only when gcp.auth is service_account_key", key("gcp.credentials_file"));
+                GcpAuth::WorkloadIdentity { service_account }
+            }
+            Some("service_account_key") => {
+                ensure!(service_account.is_none(), "{} is used only when gcp.auth is workload_identity", key("gcp.service_account"));
+                GcpAuth::ServiceAccountKey { file: file.with_context(|| format!("{} is required", key("gcp.credentials_file")))? }
+            }
+            Some(other) => bail!("{} must be workload_identity or service_account_key, got \"{other}\"", key("gcp.auth")),
+        };
+        Some(GcpConfig { auth })
+    } else {
+        ensure!(auth.is_none() && file.is_none() && service_account.is_none(), "cluster {id} has gcp settings, but its type is {kind}");
+        None
+    };
+
+    let mut properties = BTreeMap::new();
+    for (name, v) in c.properties.unwrap_or_default() {
+        // Written as in librdkafka's own documentation, so true and 5000 need no quotes.
+        let text = match v {
+            Value::Null => None,
+            Value::String(s) => Some(s),
+            Value::Bool(b) => Some(b.to_string()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => bail!("property {name} of cluster {id} must be a single value"),
+        };
+        if let Some(v) = value(text, &key(&format!("property {name}")), env)? {
+            properties.insert(name, v);
+        }
+    }
+    let s = c.security.unwrap_or_default();
+    for ((name, property), v) in SECURITY.into_iter().zip([s.protocol, s.sasl_mechanism, s.sasl_username, s.sasl_password, s.ca_certificate]) {
+        if let Some(v) = value(v, &key(&format!("security.{name}")), env)? {
+            properties.insert(property.into(), v);
+        }
+    }
+    Ok(ClusterConfig {
+        name: value(c.name, &key("name"), env)?.unwrap_or_else(|| id.clone()),
+        environment: value(c.environment, &key("environment"), env)?.unwrap_or_default(),
+        bootstrap: bootstrap.unwrap_or_default(),
+        schema_registry: value(c.schema_registry_url, &key("schema_registry_url"), env)?,
+        gcp,
+        properties,
+        kind,
+        id,
+    })
+}
+
+/// Keys of `security`, in the order of `RawSecurity`, and the librdkafka properties they set.
+pub const SECURITY: [(&str, &str); 5] = [
+    ("protocol", "security.protocol"),
+    ("sasl_mechanism", "sasl.mechanisms"),
+    ("sasl_username", "sasl.username"),
+    ("sasl_password", "sasl.password"),
+    ("ca_certificate", "ssl.ca.location"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn load(text: Option<&str>, vars: &[(&str, &str)]) -> Result<Config> {
-        Config::parse("test.json".into(), text, &|name| vars.iter().find(|v| v.0 == name).map(|v| v.1.to_string()))
+    const DEMO: &str = "clusters: [{id: demo, type: demo}]\n";
+    const REALTIME: &str = "server: {mode: realtime}\n";
+
+    fn load(text: &str, vars: &[(&str, &str)]) -> Result<Config> {
+        Config::parse("test.yaml".into(), text, &|name| vars.iter().find(|v| v.0 == name).map(|v| v.1.to_string()))
     }
 
     fn error(text: &str) -> String {
-        format!("{:#}", load(Some(text), &[]).err().expect("an error"))
+        format!("{:#}", load(text, &[]).err().expect("an error"))
     }
 
     #[test]
-    fn nothing_set_gives_the_demo_cluster() {
-        for text in [None, Some("{}"), Some(include_str!("../../configuration.json"))] {
-            let c = load(text, &[]).unwrap();
-            assert_eq!(c.clusters.len(), 1);
-            assert_eq!((c.clusters[0].id.as_str(), c.clusters[0].kind.as_str()), ("demo", "demo"));
-        }
+    fn the_shipped_file_starts_the_demo_in_flexi_mode() {
+        let c = load(include_str!("../../config.yaml"), &[("KMAT_DB_PASSWORD", "p@ss/word")]).unwrap();
+        let db = c.database.as_ref().unwrap();
+        assert_eq!((db.host.as_str(), db.port, db.password.as_deref()), ("postgres", 5432, Some("p@ss/word")));
+        assert_eq!((c.clusters.len(), c.clusters[0].kind.as_str()), (1, "demo"));
+        assert!(c.login.is_none());
     }
 
     #[test]
-    fn environment_wins_over_the_file_for_the_first_cluster_only() {
-        let text = r#"{"KMAT_MODE": "flexi", "KMAT_DATABASE_URL": "postgres://db", "KAFKA_CLUSTERS": [
-            {"KAFKA_CLUSTER_NAME": "one", "KAFKA_BOOTSTRAP_URL": "a:9092", "KAFKA_SASL_PASSWORD": "env:PASS"},
-            {"KAFKA_CLUSTER_NAME": "two", "KAFKA_BOOTSTRAP_URL": "b:9092"}]}"#;
-        let c = load(Some(text), &[("KMAT_MODE", "realtime"), ("KAFKA_BOOTSTRAP_URL", "c:9092"), ("PASS", "s3")]).unwrap();
-        assert_eq!(c.mode.as_deref(), Some("realtime"));
-        assert_eq!(c.clusters[0].bootstrap, "c:9092");
-        assert_eq!(c.clusters[0].properties["sasl.password"], "s3");
-        assert_eq!(c.clusters[1].bootstrap, "b:9092");
-        assert_eq!(c.clusters[1].id, "cluster-2");
+    fn a_cluster_is_read_in_full() {
+        let text = format!(
+            "{REALTIME}clusters:
+  - id: prod
+    name: R&D
+    type: confluent
+    bootstrap_servers: a:9092,b:9092
+    security:
+      protocol: SASL_SSL
+      sasl_mechanism: PLAIN
+      sasl_username: user
+      sasl_password: env:PASS
+      ca_certificate: /ca.pem
+    properties:
+      socket.keepalive.enable: true
+      socket.timeout.ms: 5000
+"
+        );
+        let c = load(&text, &[("PASS", "s3")]).unwrap();
+        let c = &c.clusters[0];
+        assert_eq!((c.name.as_str(), c.bootstrap.as_str()), ("R&D", "a:9092,b:9092"));
+        let expected = [
+            ("sasl.mechanisms", "PLAIN"),
+            ("sasl.password", "s3"),
+            ("sasl.username", "user"),
+            ("security.protocol", "SASL_SSL"),
+            ("socket.keepalive.enable", "true"),
+            ("socket.timeout.ms", "5000"),
+            ("ssl.ca.location", "/ca.pem"),
+        ];
+        assert_eq!(c.properties, expected.map(|(k, v)| (k.to_string(), v.to_string())).into());
     }
 
     #[test]
-    fn environment_alone_describes_a_cluster() {
-        let c = load(None, &[("KAFKA_BOOTSTRAP_URL", "a:9092"), ("KAFKA_CLUSTER_NAME", "Orders")]).unwrap();
-        assert_eq!((c.clusters[0].kind.as_str(), c.clusters[0].name.as_str()), ("apache", "Orders"));
+    fn mode_decides_whether_the_database_is_used() {
+        let db = "database: {host: db, name: k, username: u, password: \"env:P\"}\n";
+        // Realtime mode does not need the secret of a database it will not open.
+        assert!(!load(&format!("{REALTIME}{db}{DEMO}"), &[]).unwrap().flexi());
+        let flexi = format!("server: {{mode: flexi}}\n{db}{DEMO}");
+        assert!(load(&flexi, &[("P", "x")]).unwrap().flexi());
+        assert!(error(&flexi).contains("variable P is not set (used by database.password)"));
+        assert!(error(&format!("server: {{mode: flexi}}\n{DEMO}")).contains("database.host is required"));
+        assert!(error(DEMO).contains("server.mode is required"));
+        assert!(error(&format!("server: {{mode: fast}}\n{DEMO}")).contains("server.mode must be"));
     }
 
     #[test]
-    fn mode_follows_the_database_url() {
-        assert!(!load(None, &[]).unwrap().flexi());
-        assert!(load(None, &[("KMAT_DATABASE_URL", "postgres://db")]).unwrap().flexi());
-        assert!(!load(None, &[("KMAT_DATABASE_URL", "postgres://db"), ("KMAT_MODE", "realtime")]).unwrap().flexi());
-        assert!(error(r#"{"KMAT_MODE": "flexi"}"#).contains("KMAT_DATABASE_URL"));
+    fn sign_in_needs_both_values_and_is_never_dropped_silently() {
+        let on = |rest: &str| format!("{REALTIME}{DEMO}sign_in: {{enabled: true, username: a{rest}}}\n");
+        assert!(load(&on(", password: b"), &[]).unwrap().login.is_some());
+        assert!(error(&on("")).contains("sign_in.password is required"));
+        assert!(load(&on(", password: \"env:P\""), &[("P", "")]).is_err());
+        assert!(load(&format!("{REALTIME}{DEMO}sign_in: {{enabled: yes}}\n"), &[]).is_err());
+        assert!(load(&format!("{REALTIME}{DEMO}"), &[("KMAT_LOGIN", "enabled")]).is_err());
     }
 
     #[test]
-    fn login_is_off_unless_enabled() {
-        assert!(!load(None, &[]).unwrap().login);
-        let c = load(None, &[("KMAT_LOGIN", "enabled"), ("KMAT_USERNAME", "admin"), ("KMAT_PASSWORD", "s3")]).unwrap();
-        assert!(c.login);
-        assert!(load(None, &[("KMAT_BASIC_AUTH", "a:b")]).is_err());
+    fn google_sign_in_is_one_of_two_ways() {
+        let gcp = |kind: &str, rest: &str| format!("{REALTIME}clusters: [{{id: g, type: {kind}, bootstrap_servers: b:9092, gcp: {{{rest}}}}}]");
+        let auth = |rest: &str| load(&gcp("gcp", rest), &[]).unwrap().clusters.remove(0).gcp.unwrap().auth;
+        assert!(matches!(auth(""), GcpAuth::WorkloadIdentity { service_account: None }));
+        assert!(matches!(auth("auth: workload_identity, service_account: a@b"), GcpAuth::WorkloadIdentity { service_account: Some(_) }));
+        assert!(matches!(auth("auth: service_account_key, credentials_file: /k.json"), GcpAuth::ServiceAccountKey { file } if file == "/k.json"));
+        assert!(error(&gcp("gcp", "auth: service_account_key")).contains("credentials_file of cluster g is required"));
+        assert!(error(&gcp("gcp", "credentials_file: /k.json")).contains("only when gcp.auth is service_account_key"));
+        assert!(error(&gcp("gcp", "auth: token")).contains("must be workload_identity or service_account_key"));
+        assert!(error(&gcp("apache", "auth: workload_identity")).contains("its type is apache"));
     }
 
     #[test]
     fn mistakes_are_reported() {
-        assert!(error(r#"{"KAFKA_BOOTSTRAP": "a"}"#).contains("unknown field"));
-        assert!(error(r#"{"KMAT_MODE": "fast"}"#).contains("KMAT_MODE"));
-        assert!(error(r#"{"KAFKA_CLUSTERS": [{"KAFKA_CLUSTER_TYPE": "gcp"}]}"#).contains("KAFKA_BOOTSTRAP_URL"));
-        assert!(error(r#"{"KMAT_PASSWORD": "env:MISSING"}"#).contains("MISSING"));
-        assert!(error(r#"{"KMAT_LOGIN": "yes"}"#).contains("KMAT_LOGIN"));
-        assert!(error(r#"{"KMAT_LOGIN": "enabled", "KMAT_USERNAME": "admin"}"#).contains("KMAT_PASSWORD"));
+        let typo = error(&format!("{DEMO}server:\n  mod: flexi\n"));
+        assert!(typo.contains("unknown field `mod`") && typo.contains("line 3"), "{typo}");
+        assert!(error(&format!("{DEMO}server:\n  mode: flexi\n  mode: realtime\n")).contains("duplicate"));
+        assert!(error(REALTIME).contains("at least one"));
+        assert!(error(&format!("{REALTIME}clusters: [{{id: a, type: gcp}}]")).contains("bootstrap_servers of cluster a is required"));
+        assert!(error(&format!("{REALTIME}clusters: [{{id: a, type: demo}}, {{id: a, type: demo}}]")).contains("two clusters"));
     }
 }

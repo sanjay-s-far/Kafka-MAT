@@ -11,7 +11,7 @@ export default function Settings() {
         title="Settings"
         sub={
           <>
-            Read only. To change a value, set its environment variable or edit <span className="mono">configuration.json</span>, then restart. Passwords and tokens are shown as ***.
+            Read only. To change a value, edit <span className="mono">config.yaml</span> and restart. Passwords and tokens are shown as ***.
           </>
         }
       />

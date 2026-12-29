@@ -1,91 +1,174 @@
-# Deployment
+# Deployment guide
 
-The app can read messages, so treat it as sensitive. Set `KMAT_LOGIN=enabled` with `KMAT_USERNAME` and `KMAT_PASSWORD` whenever it listens beyond localhost,
-put TLS in front of it, and give its Kafka principal read and describe rights only.
+Docker Compose is the supported way to run Kafka MAT. This guide takes an installation from the first build to
+production.
 
-Flexi mode needs a PostgreSQL database, see [Database](database.md). Run one copy of Kafka MAT per database.
+| File | Purpose | Commit it? |
+|---|---|---|
+| [`Dockerfile`](../Dockerfile) | Builds the web interface and the server into one image | Yes |
+| [`docker-compose.yml`](../docker-compose.yml) | Runs that image together with PostgreSQL | Yes |
+| [`config.yaml`](../config.yaml) | Every application setting | Yes, as it holds no secrets |
+| [`start.sh`](../start.sh) | Reads the port from `config.yaml`, then builds and starts with Compose | Yes |
+| `.env` | Passwords and tokens | **Never** |
+| `credentials/` | Google key files and private CA certificates | **Never** |
 
-## Docker Compose
+## 1. Install
 
-Starts Kafka MAT with PostgreSQL and a throwaway single-node Kafka, using [`deploy/compose.json`](../deploy/compose.json):
-
-```bash
-docker compose up --build
-```
-
-The database password is for local trials only; change it with `KMAT_DB_PASSWORD` before the first start.
-
-The sign-in (`KMAT_LOGIN`, `KMAT_USERNAME`, `KMAT_PASSWORD`) and alert settings are passed through from your shell (`KMAT_SMTP_URL`, `KMAT_SMTP_USERNAME`, `KMAT_SMTP_PASSWORD`, `KMAT_EMAIL_FROM`, `KMAT_WEBEX_BOT_TOKEN`).
-
-The image sets `KMAT_LISTEN=0.0.0.0:8787` and `KMAT_CONFIG=/etc/kafka-mat/configuration.json`. Being an environment
-variable, `KMAT_LISTEN` wins over the file. Mount your own file at that path, and pass `KMAT_DATABASE_URL`.
-
-## uv
-
-Build the UI, then install the tool from the project folder:
+From the project folder, create the secrets file:
 
 ```bash
-npm --prefix ui ci && npm --prefix ui run build
+cp .env.example .env
 ```
+
+Set `KMAT_DB_PASSWORD` in `.env`. To generate a strong value:
 
 ```bash
-uv tool install .
+openssl rand -hex 24
 ```
 
-Start `kafka-mat` in the folder that holds your `configuration.json`, or set `KMAT_CONFIG`.
+Restrict the file to your own account:
 
-## Helm
+```bash
+chmod 600 .env
+```
 
-The chart is in [`deploy/helm/kafka-mat`](../deploy/helm/kafka-mat). Build the image and push it to your registry,
-then write a values file, for example `my-values.yaml`:
+Build and start:
+
+```bash
+./start.sh
+```
+
+Check that both services are `healthy`:
+
+```bash
+docker compose ps
+```
+
+The application is at http://127.0.0.1:8787 and starts with a simulated cluster.
+
+## 2. Connect your clusters
+
+Replace the demo entry in `config.yaml`, using the [cluster examples](configuration-cheat-sheet.md#examples), and add any secrets to
+`.env`. Then apply both files:
+
+```bash
+./start.sh
+```
+
+`config.yaml` must be readable by the container's user (`chmod 644 config.yaml`).
+
+**Network addresses.** The container has its own network, so `localhost` in `config.yaml` means the container itself.
+The brokers' *advertised* addresses must also be reachable from the container, because Kafka clients reconnect to the
+addresses that the brokers announce.
+
+**Private certificate authority.** Save the certificate in the `credentials` folder, and set
+`security.ca_certificate` to its path inside the container, such as `/etc/kafka-mat/credentials/ca.pem`.
+
+## 3. Secure it
+
+Kafka MAT can display message contents, so complete both steps before giving anyone else access.
+
+**Enable sign-in.** In `config.yaml`:
 
 ```yaml
-image:
-  repository: REGISTRY/kafka-mat
-  tag: "0.1.0"
-existingSecret: kafka-mat-secrets
-config:
-  KMAT_MODE: flexi
-  KAFKA_CLUSTERS:
-    - KAFKA_CLUSTER_ID: prod
-      KAFKA_CLUSTER_NAME: Orders platform
-      KAFKA_CLUSTER_ENVIRONMENT: production
-      KAFKA_CLUSTER_TYPE: apache
-      KAFKA_BOOTSTRAP_URL: broker-1:9092,broker-2:9092
+sign_in:
+  enabled: true
+  username: admin
+  password: env:KMAT_ADMIN_PASSWORD
 ```
 
-`config` is written to `configuration.json` in a ConfigMap. Helm replaces lists as a whole, so give every cluster
-entry you want. Secrets go in a Kubernetes Secret, whose keys become environment variables:
+Define `KMAT_ADMIN_PASSWORD` in `.env` and run `./start.sh`.
+
+**Add HTTPS.** The port from `server.listen` is published on `127.0.0.1` only. Run a reverse proxy on the same host to provide HTTPS.
+With [Caddy](https://caddyserver.com/docs/quick-starts/reverse-proxy), the complete configuration is:
+
+```text
+kafka-mat.example.com {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+With another proxy, forward the `X-Forwarded-Proto` header so that the session cookie is marked as secure.
+
+**Limit Kafka permissions.** Create a dedicated Kafka account that can read and describe topics and describe consumer
+groups. Kafka MAT never writes to Kafka.
+
+## 4. Operate it
+
+| Task | Command |
+|---|---|
+| Follow the log | `docker compose logs -f kafka-mat` |
+| Apply a change in `config.yaml` or `.env` | `./start.sh` |
+| Stop, keeping all data | `docker compose down` |
+
+> [!WARNING]
+> `docker compose down -v` also deletes the database volume, including all history, alert rules and dashboards.
+
+`http://127.0.0.1:8787/healthz` answers `ok` while the process is running. It does not test the connection to Kafka.
+
+### Back up
 
 ```bash
-kubectl create namespace kafka-mat
+docker compose exec -T postgres pg_dump -U kafka_mat -Fc kafka_mat > kafka-mat.dump
+```
+
+Store the file on another machine, and rehearse a restore before you need one. The following replaces the current
+contents of the database with the backup:
+
+```bash
+docker compose stop kafka-mat
 ```
 
 ```bash
-kubectl -n kafka-mat create secret generic kafka-mat-secrets --from-literal=KMAT_LOGIN=enabled --from-literal=KMAT_USERNAME=admin --from-literal=KMAT_PASSWORD='CHOOSE-A-PASSWORD' --from-literal=KMAT_DATABASE_URL='postgres://kafka_mat:PASSWORD@DB-HOST:5432/kafka_mat'
+docker compose exec -T postgres pg_restore -U kafka_mat -d kafka_mat --clean --if-exists < kafka-mat.dump
 ```
 
 ```bash
-helm upgrade --install kafka-mat deploy/helm/kafka-mat -n kafka-mat -f my-values.yaml
+docker compose start kafka-mat
 ```
 
-Single settings can also be given on the command line:
+### Upgrade
+
+Take a backup and read the release notes first. Then update the source, keeping your own edits to `config.yaml`:
 
 ```bash
-helm upgrade --install kafka-mat deploy/helm/kafka-mat -n kafka-mat -f my-values.yaml --set env.KAFKA_BOOTSTRAP_URL=broker-3:9092
+git pull --rebase --autostash
 ```
-
-The pod restarts by itself when `config` changes. After changing only the Secret, restart it:
 
 ```bash
-kubectl -n kafka-mat rollout restart deployment/kafka-mat
+./start.sh
 ```
 
-For Google Managed Kafka on GKE, set `KAFKA_CLUSTER_TYPE: gcp` and add the Workload Identity annotation under
-`serviceAccount.annotations`. The Google service account also needs a `roles/iam.workloadIdentityUser` binding to
-the Kubernetes service account.
+## 5. Publish the image
 
-## Plain Kubernetes
+Building once and deploying the same image everywhere keeps environments identical. The workflow in
+[`.github/workflows/docker.yml`](../.github/workflows/docker.yml) builds for Intel and ARM and publishes to Docker Hub.
 
-[`deploy/k8s/kafka-mat.yaml`](../deploy/k8s/kafka-mat.yaml) does the same without Helm. The steps are at the top of
-the file.
+1. In Docker Hub, create an access token with read and write permission.
+2. In the GitHub repository, open **Settings → Secrets and variables → Actions** and add `DOCKERHUB_USERNAME` and
+   `DOCKERHUB_TOKEN`.
+3. Publish a GitHub release such as `v0.2.0`. The image receives the tags `0.2.0` and `latest`.
+
+A target server then needs only `start.sh`, `docker-compose.yml`, `config.yaml` and `.env`, with the image named in `.env`:
+
+```text
+KMAT_IMAGE=your-account/kafka-mat:0.2.0
+```
+
+```bash
+./start.sh
+```
+
+When `.env` names an image, `start.sh` downloads that image instead of building one. Use a version tag in production rather than `latest`, so that every upgrade is deliberate.
+
+## Troubleshooting
+
+| Symptom | Cause and action |
+|---|---|
+| Compose reports `set KMAT_DB_PASSWORD in .env` | `.env` is missing or the value is empty |
+| The log says `unknown field` | A key in `config.yaml` is misspelled. The message names the key and the accepted ones |
+| The log says `environment variable NAME is not set` | `config.yaml` refers to `env:NAME`, which `.env` does not define |
+| `cannot connect to PostgreSQL` after changing the password | PostgreSQL keeps the password from its first start. Restore the old value, or change it in the database with `ALTER USER` |
+| `cannot reach the cluster` | Check the bootstrap address, the brokers' advertised addresses and the security settings, all from the container's point of view |
+| The page does not open after changing the port | The service was started with `docker compose up`, which cannot read `config.yaml`. Run `./start.sh` |
+| The page does not open from another machine | Expected: the port is local. Use the reverse proxy |

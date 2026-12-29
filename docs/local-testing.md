@@ -1,113 +1,66 @@
-# Local testing with a real Kafka
+# Evaluate with a trial Kafka
 
-This runs a Kafka broker and Schema Registry on your machine with the
-[Confluent Community](https://www.confluent.io/confluent-community-license/) archive, which has its own license.
-No Docker is needed. The steps were run on macOS with JDK 27. If Kafka fails to start with a Java error, use a
-JDK that Confluent supports, such as 21.
+The Compose file includes an optional single-node Apache Kafka broker. Use it to see lag, history and alerts respond to
+real traffic. It has no security and does not preserve its data, so it is unsuitable for anything else.
 
-## 1. Download, once (about 430 MB)
+Complete the [installation](deployment.md#1-install) first.
 
-```bash
-mkdir -p ~/kafka && curl -L https://packages.confluent.io/archive/8.3/confluent-community-8.3.0.tar.gz | tar -xz -C ~/kafka
-```
-
-All commands below run in `~/kafka/confluent-8.3.0`.
-
-## 2. Keep it on this machine
-
-In `etc/kafka/server.properties`:
-
-```properties
-listeners=PLAINTEXT://127.0.0.1:9092,CONTROLLER://127.0.0.1:9093
-advertised.listeners=PLAINTEXT://127.0.0.1:9092,CONTROLLER://127.0.0.1:9093
-```
-
-In `etc/schema-registry/schema-registry.properties`:
-
-```properties
-listeners=http://127.0.0.1:8081
-kafkastore.bootstrap.servers=PLAINTEXT://127.0.0.1:9092
-```
-
-Use `127.0.0.1` in every place. With `localhost` in some of them, the Messages view can fail to connect.
-
-## 3. Start Kafka
-
-Format the storage the first time only:
+## 1. Start the broker
 
 ```bash
-bin/kafka-storage format --standalone -t "$(bin/kafka-storage random-uuid)" -c etc/kafka/server.properties
+docker compose --profile trial up -d kafka
+```
+
+## 2. Connect Kafka MAT
+
+In `config.yaml`, replace the demo entry:
+
+```yaml
+clusters:
+  - id: trial
+    name: Trial Kafka
+    environment: development
+    type: apache
+    bootstrap_servers: kafka:19092
 ```
 
 ```bash
-bin/kafka-server-start etc/kafka/server.properties
+./start.sh
 ```
 
-The data is in `/tmp/kraft-combined-logs`. If that folder is cleared, format again.
+## 3. Generate traffic
 
-## 4. Start Schema Registry, in a second terminal
+Create a topic:
 
 ```bash
-bin/schema-registry-start etc/schema-registry/schema-registry.properties
+docker compose --profile trial exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --topic orders --partitions 3
 ```
 
-## 5. Point Kafka MAT at it
-
-In `configuration.json`, then restart Kafka MAT:
-
-```json
-{
-  "KAFKA_CLUSTERS": [
-    {
-      "KAFKA_CLUSTER_ID": "local",
-      "KAFKA_CLUSTER_NAME": "Local Kafka",
-      "KAFKA_BOOTSTRAP_URL": "127.0.0.1:9092",
-      "KAFKA_SCHEMA_REGISTRY_URL": "http://127.0.0.1:8081"
-    }
-  ]
-}
-```
-
-## 6. Create some data
+Produce 100 messages a second for an hour:
 
 ```bash
-bin/kafka-topics --bootstrap-server 127.0.0.1:9092 --create --topic orders --partitions 3
+docker compose --profile trial exec kafka /opt/kafka/bin/kafka-producer-perf-test.sh --topic orders --num-records 360000 --record-size 200 --throughput 100 --producer-props bootstrap.servers=kafka:19092
 ```
 
-100 messages a second for an hour:
+In a second terminal, consume them as the group `billing`:
 
 ```bash
-bin/kafka-producer-perf-test --topic orders --num-records 360000 --record-size 200 --throughput 100 --producer-props bootstrap.servers=127.0.0.1:9092
+docker compose --profile trial exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:19092 --topic orders --group billing
 ```
 
-A consumer group, in another terminal:
+## 4. Rehearse an incident
 
-```bash
-bin/kafka-console-consumer --bootstrap-server 127.0.0.1:9092 --topic orders --group billing
-```
-
-An Avro message, which also registers a schema:
-
-```bash
-echo '{"id":1}' | bin/kafka-avro-console-producer --bootstrap-server 127.0.0.1:9092 --topic orders-avro --property schema.registry.url=http://127.0.0.1:8081 --property value.schema='{"type":"record","name":"Order","fields":[{"name":"id","type":"long"}]}'
-```
-
-A second version of that schema:
-
-```bash
-curl -X POST -H 'Content-Type: application/vnd.schemaregistry.v1+json' http://127.0.0.1:8081/subjects/orders-avro-value/versions -d '{"schema":"{\"type\":\"record\",\"name\":\"Order\",\"fields\":[{\"name\":\"id\",\"type\":\"long\"},{\"name\":\"currency\",\"type\":\"string\",\"default\":\"INR\"}]}"}'
-```
-
-## 7. Things to try
-
-| Do this | Expect |
+| Action | Expected result |
 |---|---|
-| Run the producer and consumer | `billing` is keeping up, with a few hundred messages waiting at most |
-| Stop the consumer | The messages waiting climb |
-| Add an alert on `billing` lag above 2,000 | It fires, and clears after you restart the consumer. Needs Flexi mode |
-| Open Schemas | `orders-avro-value` with 2 versions |
-| Stop the broker | Statuses show as unknown, and recover when you restart it |
+| Leave both running | `billing` keeps up, with a few hundred messages waiting at most |
+| Create an alert for `billing` lag above 2,000 | The rule is listed as clear |
+| Stop the consumer with Ctrl+C | Lag climbs, and the alert fires after about 20 seconds plus any delay you set |
+| Start the consumer again | Lag falls and the alert resolves |
+| Run `docker compose --profile trial stop kafka` | Statuses change to *Unknown* |
+| Run `docker compose --profile trial start kafka` | Statuses recover |
 
-## Stop
+## 5. Remove the broker
 
-Press Ctrl+C in each terminal, the Kafka one last.
+```bash
+docker compose --profile trial rm -sf kafka
+```

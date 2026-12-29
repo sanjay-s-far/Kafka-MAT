@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::error::Error;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -18,9 +18,9 @@ use crate::now;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 
-/// Carries KAFKA_GCP_AUTH_PRINCIPAL to the token callback.
+/// Carries the Google sign-in to the token callback.
 #[derive(Clone)]
-struct Ctx(Option<String>);
+struct Ctx(Option<Arc<gcp::Google>>);
 
 /// Decodes the standard consumer protocol's assignment: version, then topics with partition numbers.
 fn assignment(mut b: &[u8]) -> Option<Vec<Assigned>> {
@@ -50,7 +50,7 @@ impl ClientContext for Ctx {
     const ENABLE_REFRESH_OAUTH_TOKEN: bool = true;
 
     fn generate_oauth_token(&self, _cfg: Option<&str>) -> Result<OAuthToken, Box<dyn Error>> {
-        gcp::token(self.0.as_deref())
+        Ok(self.0.as_ref().ok_or("OAUTHBEARER is supported only for clusters of type gcp")?.kafka_token()?)
     }
 }
 impl ConsumerContext for Ctx {}
@@ -84,7 +84,7 @@ fn client(base: &ClientConfig, ctx: &Ctx, group: &str) -> Result<Client> {
 }
 
 impl KafkaSource {
-    pub fn new(cfg: &ClusterConfig) -> Result<Self> {
+    pub fn new(cfg: &ClusterConfig, google: Option<Arc<gcp::Google>>) -> Result<Self> {
         let mut base = ClientConfig::new();
         base.set("bootstrap.servers", &cfg.bootstrap).set("client.id", "kafka-mat");
         if cfg.kind == "gcp" {
@@ -93,7 +93,7 @@ impl KafkaSource {
         for (k, v) in &cfg.properties {
             base.set(k, v);
         }
-        let ctx = Ctx(cfg.gcp_principal.clone());
+        let ctx = Ctx(google);
         let meta = client(&base, &ctx, "kafka-mat")?;
         let plaintext = base.get("security.protocol").is_none_or(|p| p.eq_ignore_ascii_case("plaintext")).then(|| cfg.bootstrap.clone());
         Ok(Self { base, ctx, meta, plaintext, groups: Mutex::new(HashMap::new()) })
@@ -102,6 +102,10 @@ impl KafkaSource {
 
 impl Source for KafkaSource {
     fn snapshot(&self) -> Result<Snapshot> {
+        // Asked for here too, because librdkafka reports a failed sign-in only as a lost connection.
+        if let Some(google) = self.ctx.0.as_ref().filter(|_| self.base.get("sasl.mechanisms") == Some("OAUTHBEARER")) {
+            google.token()?;
+        }
         let _ = self.meta.poll(Duration::ZERO);
         let md = self.meta.fetch_metadata(None, TIMEOUT).context("cannot reach the cluster")?;
         let brokers = md

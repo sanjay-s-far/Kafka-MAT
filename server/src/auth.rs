@@ -1,4 +1,4 @@
-//! Sign-in for the web UI. On when KMAT_LOGIN is "enabled". Sessions live in memory,
+//! Sign-in for the web UI. On when `sign_in.enabled` is true. Sessions live in memory,
 //! so a restart signs everyone out.
 
 use std::collections::HashMap;

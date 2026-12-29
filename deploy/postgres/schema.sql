@@ -1,6 +1,6 @@
 -- Kafka MAT tables for Flexi mode. See docs/database.md.
 -- The server runs this file at startup when a table is missing. A DBA can also run it by hand:
---   psql "$KMAT_DATABASE_URL" -f deploy/postgres/schema.sql
+--   psql -h HOST -U USER -d kafka_mat -f deploy/postgres/schema.sql
 
 -- 1. Metric history, one row per metric per collection.
 CREATE TABLE IF NOT EXISTS kmat_metrics (

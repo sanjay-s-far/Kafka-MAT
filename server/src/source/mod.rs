@@ -1,7 +1,9 @@
 mod demo;
-mod gcp;
+pub mod gcp;
 mod kafka;
 mod version;
+
+use std::sync::Arc;
 
 use anyhow::Result;
 
@@ -15,10 +17,11 @@ pub trait Source: Send + Sync {
     fn messages(&self, topic: &str, limit: usize) -> Result<Vec<Message>>;
 }
 
-pub fn open(cfg: &ClusterConfig) -> Result<Box<dyn Source>> {
+/// `google` is the sign-in of a cluster of type gcp.
+pub fn open(cfg: &ClusterConfig, google: Option<Arc<gcp::Google>>) -> Result<Box<dyn Source>> {
     Ok(if cfg.kind == "demo" {
         Box::new(demo::DemoSource::new())
     } else {
-        Box::new(kafka::KafkaSource::new(cfg)?)
+        Box::new(kafka::KafkaSource::new(cfg, google)?)
     })
 }

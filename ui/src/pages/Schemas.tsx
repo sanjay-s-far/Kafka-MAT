@@ -51,7 +51,7 @@ export default function Schemas({ cluster }: PageProps) {
       <Head title="Schemas" sub="The shape of the messages on each topic, version by version." />
       {subjects.error && <div className="banner">{subjects.error}</div>}
       {subjects.data && !subjects.data.length && (
-        <p className="mute">{cluster.schemaRegistry ? 'The registry has no subjects yet.' : 'This cluster has no schema registry. Set KAFKA_SCHEMA_REGISTRY_URL for it in configuration.json.'}</p>
+        <p className="mute">{cluster.schemaRegistry ? 'The registry has no subjects yet.' : 'This cluster has no schema registry. Set schema_registry_url for it in config.yaml.'}</p>
       )}
       {!!subjects.data?.length && subject && (
         <div className="cols top-align">

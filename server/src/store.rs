@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 use sqlx::types::Json;
 
+use crate::config::Database;
 use crate::model::{AlertEvent, AlertRule};
 use crate::now;
 
@@ -32,14 +33,23 @@ impl Store {
     }
 
     /// Connects, and creates the tables if any of them is missing.
-    pub async fn postgres(url: &str) -> Result<Self> {
-        // The URL holds the password, so it is kept out of error messages.
+    pub async fn postgres(cfg: &Database) -> Result<Self> {
+        let mut options = PgConnectOptions::new_without_pgpass()
+            .host(&cfg.host)
+            .port(cfg.port)
+            .database(&cfg.name)
+            .username(&cfg.username)
+            .password(cfg.password.as_deref().unwrap_or_default())
+            .ssl_mode(cfg.ssl_mode.parse::<PgSslMode>()?);
+        if let Some(path) = &cfg.ssl_root_certificate {
+            options = options.ssl_root_cert(path);
+        }
         let db = PgPoolOptions::new()
             .max_connections(5)
             .acquire_timeout(Duration::from_secs(10))
-            .connect(url)
+            .connect_with(options)
             .await
-            .context("cannot connect to PostgreSQL, check KMAT_DATABASE_URL")?;
+            .with_context(|| format!("cannot connect to PostgreSQL at {}:{}, check the database section of config.yaml", cfg.host, cfg.port))?;
         let mut missing = Vec::new();
         for table in TABLES {
             // Looked up first, so a user without CREATE rights can use tables a DBA made.

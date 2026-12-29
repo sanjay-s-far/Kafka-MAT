@@ -99,16 +99,16 @@ fn smtp_login(url: Option<&str>, username: Option<&str>, password: Option<&str>)
     if let Some(u) = url.and_then(|u| reqwest::Url::parse(u).ok()) {
         ensure!(
             u.username().is_empty() && u.password().is_none(),
-            "KMAT_SMTP_URL must not hold a username or password: set KMAT_SMTP_USERNAME and KMAT_SMTP_PASSWORD"
+            "email.smtp_url must not hold a username or password: set email.username and email.password"
         );
     }
     Ok(match (username, password) {
         (None, None) => None,
         (Some(u), Some(p)) => {
-            ensure!(url.is_some(), "KMAT_SMTP_USERNAME needs KMAT_SMTP_URL");
+            ensure!(url.is_some(), "email.username needs email.smtp_url");
             Some(Credentials::new(u.into(), p.into()))
         }
-        _ => bail!("set both KMAT_SMTP_USERNAME and KMAT_SMTP_PASSWORD, or neither"),
+        _ => bail!("set both email.username and email.password, or neither"),
     })
 }
 
@@ -117,14 +117,14 @@ impl Notifier {
         let login = smtp_login(cfg.smtp_url.as_deref(), cfg.smtp_username.as_deref(), cfg.smtp_password.as_deref())?;
         let smtp = match cfg.smtp_url.as_deref() {
             Some(url) => {
-                let from = cfg.email_from.as_deref().context("KMAT_EMAIL_FROM is required with KMAT_SMTP_URL")?;
+                let from = cfg.email_from.as_deref().context("email.from is required with email.smtp_url")?;
                 let mut transport = AsyncSmtpTransport::<Tokio1Executor>::from_url(url)
-                    .context("KMAT_SMTP_URL is not a valid SMTP URL")?
+                    .context("email.smtp_url is not a valid SMTP URL")?
                     .timeout(Some(Duration::from_secs(10)));
                 if let Some(login) = login {
                     transport = transport.credentials(login);
                 }
-                Some((transport.build(), from.parse().context("KMAT_EMAIL_FROM is not a valid address")?))
+                Some((transport.build(), from.parse().context("email.from is not a valid address")?))
             }
             None => None,
         };
@@ -145,7 +145,7 @@ impl Notifier {
     }
 
     async fn email(&self, to: &[String], subject: &str, body: &str) -> Result<()> {
-        let (transport, from) = self.smtp.as_ref().context("email is not set up: set KMAT_SMTP_URL")?;
+        let (transport, from) = self.smtp.as_ref().context("email is not set up: set email.smtp_url in config.yaml")?;
         let mut msg = Message::builder()
             .from(from.clone())
             .subject(subject.replace(['\r', '\n'], " "))
@@ -158,7 +158,7 @@ impl Notifier {
     }
 
     async fn webex(&self, room: &str, subject: &str, body: &str) -> Result<()> {
-        let token = self.webex_token.as_deref().context("Webex is not set up: set KMAT_WEBEX_BOT_TOKEN")?;
+        let token = self.webex_token.as_deref().context("Webex is not set up: set webex.bot_token in config.yaml")?;
         anyhow::ensure!(!room.is_empty(), "add a Webex Room ID to the alert");
         let res = webex_request(&self.http, token, room, subject, body).send().await.context("cannot reach Webex")?;
         match res.status().as_u16() {

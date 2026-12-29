@@ -1,10 +1,37 @@
-# Kafka MAT with PostgreSQL and a throwaway single-node Kafka, for trying it on one machine.
+# Kafka MAT and its PostgreSQL database.
+#
+#   cp .env.example .env       then set KMAT_DB_PASSWORD in it
+#   ./start.sh                 builds, starts, and applies later changes
+#
+# Application settings are in config.yaml. Secrets are in .env.
+name: kafka-mat
+
 services:
+  kafka-mat:
+    image: ${KMAT_IMAGE:-kafka-mat:0.1.0}
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    # Makes every variable of .env available to the env:NAME references in config.yaml.
+    env_file: .env
+    volumes:
+      - ./config.yaml:/etc/kafka-mat/config.yaml:ro
+      # Google key files and private CA certificates.
+      - ./credentials:/etc/kafka-mat/credentials:ro
+    # Reachable from this machine only. Put an HTTPS reverse proxy in front to share it.
+    # start.sh sets KMAT_PORT from server.listen in config.yaml.
+    ports: ["127.0.0.1:${KMAT_PORT:-8787}:${KMAT_PORT:-8787}"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Not published to the host: only Kafka MAT can reach it.
   postgres:
     image: postgres:18
+    restart: unless-stopped
     environment:
       POSTGRES_USER: kafka_mat
-      POSTGRES_PASSWORD: ${KMAT_DB_PASSWORD:-local-trial-only}
+      POSTGRES_PASSWORD: ${KMAT_DB_PASSWORD:?set KMAT_DB_PASSWORD in .env}
       POSTGRES_DB: kafka_mat
     volumes:
       - pgdata:/var/lib/postgresql
@@ -12,8 +39,12 @@ services:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U kafka_mat"]
       interval: 3s
       retries: 20
+
+  # Optional single broker for evaluation: docker compose --profile trial up -d kafka
+  # Its address inside this network is kafka:19092. See docs/local-testing.md.
   kafka:
-    image: apache/kafka:latest
+    image: apache/kafka:4.3.0
+    profiles: [trial]
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -23,23 +54,6 @@ services:
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-  kafka-mat:
-    build: .
-    depends_on:
-      kafka: { condition: service_started }
-      postgres: { condition: service_healthy }
-    environment:
-      KMAT_DATABASE_URL: postgres://kafka_mat:${KMAT_DB_PASSWORD:-local-trial-only}@postgres:5432/kafka_mat
-      KMAT_LOGIN: ${KMAT_LOGIN:-}
-      KMAT_USERNAME: ${KMAT_USERNAME:-}
-      KMAT_PASSWORD: ${KMAT_PASSWORD:-}
-      KMAT_SMTP_URL: ${KMAT_SMTP_URL:-}
-      KMAT_SMTP_USERNAME: ${KMAT_SMTP_USERNAME:-}
-      KMAT_SMTP_PASSWORD: ${KMAT_SMTP_PASSWORD:-}
-      KMAT_EMAIL_FROM: ${KMAT_EMAIL_FROM:-}
-      KMAT_WEBEX_BOT_TOKEN: ${KMAT_WEBEX_BOT_TOKEN:-}
-    ports: ["127.0.0.1:8787:8787"]
-    volumes:
-      - ./deploy/compose.json:/etc/kafka-mat/configuration.json:ro
+
 volumes:
   pgdata:

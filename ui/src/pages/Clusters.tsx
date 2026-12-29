@@ -4,28 +4,29 @@ import { brokerHealth, plural } from '../data'
 import { Head } from '../parts'
 import { useCopy } from './Schemas'
 
-const json = (type: string, bootstrap: string, extra: Record<string, string> = {}) =>
-  JSON.stringify(
-    {
-      KAFKA_CLUSTERS: [
-        { KAFKA_CLUSTER_ID: 'my-cluster', KAFKA_CLUSTER_NAME: 'My cluster', KAFKA_CLUSTER_ENVIRONMENT: 'production', KAFKA_CLUSTER_TYPE: type, KAFKA_BOOTSTRAP_URL: bootstrap, ...extra },
-      ],
-    },
-    null,
-    2,
-  )
-const sasl = (mechanism: string, user: string, secret: string) => ({
-  KAFKA_SECURITY_PROTOCOL: 'SASL_SSL',
-  KAFKA_SASL_MECHANISM: mechanism,
-  KAFKA_SASL_USERNAME: `env:${user}`,
-  KAFKA_SASL_PASSWORD: `env:${secret}`,
-})
+const entry = (type: string, bootstrap: string, security = '') => `  - id: my-cluster
+    name: My cluster
+    environment: production
+    type: ${type}
+    bootstrap_servers: ${bootstrap}${security}`
+const sasl = (mechanism: string, user: string, secret: string) => `
+    security:
+      protocol: SASL_SSL
+      sasl_mechanism: ${mechanism}
+      sasl_username: env:${user}
+      sasl_password: env:${secret}`
+
+const GCP = 'bootstrap.CLUSTER.REGION.managedkafka.PROJECT.cloud.goog:9092'
+const google = (auth: string) => `
+    gcp:
+      ${auth}`
 
 const KINDS = [
-  ['Apache Kafka', 'Self-managed', 'For a cluster with SASL, add the security settings your brokers require.', json('apache', 'broker-1:9092,broker-2:9092')],
-  ['Google Cloud', 'Managed Service for Kafka', 'Signs in with the pod or VM service account. Grant it roles/managedkafka.client. There is no password to store.', json('gcp', 'bootstrap.CLUSTER.REGION.managedkafka.PROJECT.cloud.goog:9092')],
-  ['Confluent Cloud', 'API key and secret', 'Set the API key and secret as environment variables on the server.', json('confluent', 'pkc-xxxxx.region.provider.confluent.cloud:9092', sasl('PLAIN', 'CONFLUENT_KEY', 'CONFLUENT_SECRET'))],
-  ['Kafka-compatible', 'Any other service', 'Any service that speaks the Kafka protocol. Adjust the security settings to match it.', json('compatible', 'host:9092', sasl('SCRAM-SHA-512', 'KAFKA_USER', 'KAFKA_PASSWORD'))],
+  ['Apache Kafka', 'Self-managed', 'For a cluster with SASL, add the security settings your brokers require.', entry('apache', 'broker-1:9092,broker-2:9092')],
+  ['Google Cloud', 'Workload Identity', 'Uses the service account of the pod or VM, so there is no key to store. Works only on Google Cloud. Grant the account roles/managedkafka.client.', entry('gcp', GCP, google('auth: workload_identity'))],
+  ['Google Cloud', 'JSON key file', 'Works anywhere. Put the service account key in the credentials folder, and grant the account roles/managedkafka.client.', entry('gcp', GCP, google('auth: service_account_key\n      credentials_file: /etc/kafka-mat/credentials/credentials.json'))],
+  ['Confluent Cloud', 'API key and secret', 'Put the API key and secret in the .env file, not in config.yaml.', entry('confluent', 'pkc-xxxxx.region.provider.confluent.cloud:9092', sasl('PLAIN', 'CONFLUENT_KEY', 'CONFLUENT_SECRET'))],
+  ['Kafka-compatible', 'Any other service', 'Any service that speaks the Kafka protocol. Adjust the security settings to match it.', entry('compatible', 'host:9092', sasl('SCRAM-SHA-512', 'KAFKA_USER', 'KAFKA_PASSWORD'))],
 ]
 
 export default function Clusters({ meta }: { meta: Meta }) {
@@ -41,7 +42,7 @@ export default function Clusters({ meta }: { meta: Meta }) {
         <h2>Connect another cluster</h2>
         <div role="group" aria-label="Cluster type" className="kinds">
           {KINDS.map(([name, sub], i) => (
-            <button type="button" key={name} className="node" aria-pressed={i === kind} onClick={() => setKind(i)}>
+            <button type="button" key={name + sub} className="node" aria-pressed={i === kind} onClick={() => setKind(i)}>
               <span>
                 <b>{name}</b>
                 <span className="small mute">{sub}</span>
@@ -50,7 +51,7 @@ export default function Clusters({ meta }: { meta: Meta }) {
           ))}
         </div>
         <p style={{ maxWidth: '75ch' }}>
-          {help} Add the entry to <span className="mono">KAFKA_CLUSTERS</span> in <span className="mono">configuration.json</span> and restart.
+          {help} Add the entry to <span className="mono">clusters</span> in <span className="mono">config.yaml</span> and restart.
         </p>
         <div className="snippet">
           <button type="button" className="btn" onClick={() => copy(snippet)}>{label}</button>

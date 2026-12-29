@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use crate::model::{AlertEvent, AlertRule};
 use crate::notify::Delivery;
+use crate::source::gcp::is_google_api;
 use crate::{auth, now, App, ClusterState, REFRESH_SECS};
 
 #[derive(rust_embed::RustEmbed)]
@@ -103,19 +104,23 @@ async fn messages(State(app): S, Path((id, topic)): Path<(String, String)>, Quer
     Ok(Json(list).into_response())
 }
 
-async fn registry(url: &str, path: &[&str]) -> Result<Value, ApiError> {
+async fn registry(c: &Arc<ClusterState>, url: &str, path: &[&str]) -> Result<Value, ApiError> {
     let mut full = reqwest::Url::parse(url)?;
     full.path_segments_mut()
         .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "invalid schema registry URL".into()))?
         .pop_if_empty()
         .extend(path);
-    Ok(reqwest::get(full).await?.error_for_status()?.json().await?)
+    let mut request = reqwest::Client::new().get(full.clone());
+    if let Some(google) = c.google.clone().filter(|_| is_google_api(&full)) {
+        request = request.bearer_auth(tokio::task::spawn_blocking(move || google.token()).await??.access);
+    }
+    Ok(request.send().await?.error_for_status()?.json().await?)
 }
 
 async fn subjects(State(app): S, Path(id): Path<String>) -> Res<Value> {
     let c = cluster(&app, &id)?;
     Ok(Json(match &c.config.schema_registry {
-        Some(url) => registry(url, &["subjects"]).await?,
+        Some(url) => registry(&c, url, &["subjects"]).await?,
         None if c.config.kind == "demo" => json!(["orders.created-value", "payments.captured-value"]),
         None => json!([]),
     }))
@@ -129,10 +134,10 @@ async fn versions(State(app): S, Path((id, subject)): Path<(String, String)>) ->
         }
         return Ok(Json(demo_schema(&subject)));
     };
-    let numbers = registry(url, &["subjects", &subject, "versions"]).await?;
+    let numbers = registry(&c, url, &["subjects", &subject, "versions"]).await?;
     let mut out = Vec::new();
     for v in numbers.as_array().into_iter().flatten() {
-        out.push(registry(url, &["subjects", &subject, "versions", &v.to_string()]).await?);
+        out.push(registry(&c, url, &["subjects", &subject, "versions", &v.to_string()]).await?);
     }
     Ok(Json(out))
 }
@@ -172,7 +177,7 @@ fn need_flexi(app: &App) -> Result<(), ApiError> {
     if app.alerts_enabled() {
         Ok(())
     } else {
-        Err(ApiError(StatusCode::CONFLICT, "This needs Flexi mode. Set KMAT_DATABASE_URL and restart.".into()))
+        Err(ApiError(StatusCode::CONFLICT, "This needs Flexi mode. Set server.mode to flexi in config.yaml and restart.".into()))
     }
 }
 

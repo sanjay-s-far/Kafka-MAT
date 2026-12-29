@@ -1,0 +1,45 @@
+server:
+  mode: flexi
+  listen: 0.0.0.0:8787
+
+database:
+  host: postgres
+  port: 5432
+  name: kafka_mat
+  username: kafka_mat
+  password: env:KMAT_DB_PASSWORD
+  ssl_mode: prefer
+  ssl_root_certificate:
+
+sign_in:
+  enabled: false
+  username: admin
+  password:
+
+email:
+  smtp_url:
+  username:
+  password:
+  from:
+
+webex:
+  bot_token:
+
+clusters:
+  - id: demo
+    name: Demo shop cluster
+    environment: demo
+    type: demo
+    bootstrap_servers:
+    schema_registry_url:
+    security:
+      protocol:
+      sasl_mechanism:
+      sasl_username:
+      sasl_password:
+      ca_certificate:
+    gcp:
+      auth:
+      credentials_file:
+      service_account:
+    properties:

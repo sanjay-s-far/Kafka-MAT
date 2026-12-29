@@ -224,8 +224,8 @@ export default function AlertSheet({ start, snap, close, saved }: { start: Rule;
             <Switch label="Send by Webex" checked={rule.webex} onChange={() => put({ webex: !rule.webex })} />
           </div>
           {rule.webex && <span className="mute small">Add the bot to the room first, so it can post there.</span>}
-          {settings.data && !settings.data.webexReady && rule.webex && <span className="small" style={{ color: 'var(--warn)' }}>The Webex bot is not set up on the server yet. Set KMAT_WEBEX_BOT_TOKEN to deliver it.</span>}
-          {settings.data && !settings.data.emailReady && addresses.length > 0 && <span className="small" style={{ color: 'var(--warn)' }}>Email is not set up on the server yet. Set KMAT_SMTP_URL to deliver it.</span>}
+          {settings.data && !settings.data.webexReady && rule.webex && <span className="small" style={{ color: 'var(--warn)' }}>The Webex bot is not set up on the server yet. Set webex.bot_token in config.yaml to deliver it.</span>}
+          {settings.data && !settings.data.emailReady && addresses.length > 0 && <span className="small" style={{ color: 'var(--warn)' }}>Email is not set up on the server yet. Set email.smtp_url in config.yaml to deliver it.</span>}
         </div>
 
         <div className="pair">

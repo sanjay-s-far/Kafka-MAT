@@ -17,12 +17,12 @@ search box, which finds topics and consumer groups. The header can pause the scr
 ## Dashboards
 
 Choose **New dashboard** in the sidebar, then **Edit**. Add a lag chart, traffic chart, lag per partition or a
-single number. In edit mode, drag widgets to reorder them and set them to half or full width. In Flexi mode
-dashboards are saved on the server, in Realtime mode in your browser.
+single number. In edit mode, drag widgets to reorder them and set them to half or full width. In `flexi` mode
+dashboards are saved on the server, in `realtime` mode in your browser.
 
 ## Alerts
 
-Alerts need Flexi mode. Choose **New alert**, then set:
+Alerts need `flexi` mode. Choose **New alert**, then set:
 
 - what to watch, on which topic or group, and the limit;
 - how long the value must stay past the limit;
@@ -31,7 +31,7 @@ Alerts need Flexi mode. Choose **New alert**, then set:
 - whether to send again while it lasts, and whether to report when it clears.
 
 Under **Message** you can change the subject and body and send a test. For Webex, add the bot to the room first.
-Email and Webex need the settings in [Configuration](configuration.md#alert-channels).
+Email and Webex need the settings in [Configuration](configuration-cheat-sheet.md#email).
 
 ## What real clusters do not report yet
 

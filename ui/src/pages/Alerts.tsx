@@ -16,7 +16,7 @@ type Filter = 'All' | 'Firing' | 'Clear' | 'Waiting' | 'Off'
 export default function Alerts({ meta, snap, alerts, editAlert, reloadAlerts }: PageProps) {
   const [filter, setFilter] = useState<Filter>('All')
   if (meta.mode !== 'flexi')
-    return <Head title="Alerts" sub="Alerts need Flexi mode, which keeps history in PostgreSQL. Set KMAT_DATABASE_URL and restart." />
+    return <Head title="Alerts" sub="Alerts need Flexi mode, which keeps history in PostgreSQL. Set mode to flexi in config.yaml and restart." />
 
   const rows = (alerts?.rules ?? []).map((r) => ({ ...r, view: alertView(snap, r) }))
   const shown = rows.filter((r) => filter === 'All' || r.view.state === filter)

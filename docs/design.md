@@ -1,10 +1,10 @@
-# Kafka MAT: design and first draft
+# Design
 
-Kafka Monitoring and Alerts Tool. This document covers the design; [docs/requirements.md](docs/requirements.md) holds the requirements.
+Kafka Monitoring and Alerts Tool.
 
 ## Shape
 
-One process, one port. No agents on the brokers. PostgreSQL is the only service Flexi mode needs.
+One process, one port. No agents on the brokers. PostgreSQL is the only service `flexi` mode needs.
 
 ```
 Browser (React) ──HTTP──▶ kafka-mat (Rust)
@@ -18,13 +18,14 @@ Browser (React) ──HTTP──▶ kafka-mat (Rust)
 |---|---|
 | Rust for the server | Small single binary, low memory, the UI is embedded in it. |
 | librdkafka | Speaks to Apache, Confluent, Google Managed and compatible services. |
-| Python only for packaging | `maturin` ships the binary as a wheel for `uv`. No Python runs in production. The requirements also allow Python backend code; none is needed yet. |
-| PostgreSQL | History and alerts live outside the app, in a database teams already run. Three tables, see [docs/database.md](docs/database.md). |
+| One installation method | Docker Compose builds and runs everything, so there is one path to document, test and support. |
+| One configuration file | `config.yaml` holds every setting and is checked strictly at startup. Secrets are referenced, not stored. |
+| PostgreSQL | History and alerts live outside the app, in a database teams already run. Three tables, see [database.md](database.md). |
 | Fonts bundled | On-prem servers often have no internet access. |
 
 ## The two modes
 
-| | Flexi (default) | Realtime |
+| | `flexi` (recommended) | `realtime` |
 |---|---|---|
 | Storage | PostgreSQL | Memory |
 | History | 30 days | 24 hours |
@@ -50,14 +51,14 @@ message), Schemas (versions and field changes), Clusters, Settings (read only).
 
 ## Alerts
 
-The settings are in [docs/configuration.md](docs/configuration.md#alert-channels).
+The settings are in [configuration-cheat-sheet.md](configuration-cheat-sheet.md#email).
 
 An alert checks all the time or only in set hours, in the time zone of the browser that saved it.
 
 Webex messages are sent by the bot to the Room ID entered on each alert. Add the bot to that room first.
 
 TLS to the mail server trusts public certificate authorities only; a private CA is not supported yet.
-Anyone who can sign in can send alert mail to any address, so keep `KMAT_LOGIN` enabled.
+Anyone who can sign in can send alert mail to any address, so keep sign-in enabled.
 
 ## What the metrics need
 
@@ -68,12 +69,12 @@ rate is not available for real clusters.
 
 ## Run and deploy
 
-See [docs/getting-started.md](docs/getting-started.md), [docs/configuration.md](docs/configuration.md) and
-[docs/deployment.md](docs/deployment.md).
+See [deployment.md](deployment.md) and [configuration-cheat-sheet.md](configuration-cheat-sheet.md). To build from source, see
+[development.md](development.md).
 
 ## Security
 
-The app can read messages, so treat it as sensitive. Set `KMAT_LOGIN=enabled` with a username and password whenever it listens beyond localhost,
+The app can read messages, so treat it as sensitive. Enable sign-in in `config.yaml` whenever others can reach it,
 put TLS in front of it, and give its Kafka principal read and describe rights only.
 
 ## Status of this draft
