@@ -1,0 +1,17 @@
+# Ships the Rust binary as a Python wheel so it installs with uv.
+# Build the UI first: cd ui && npm ci && npm run build
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "kafka-mat"
+version = "0.1.0"
+description = "Kafka monitoring and alerts tool"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+
+[tool.maturin]
+bindings = "bin"
+manifest-path = "server/Cargo.toml"
+include = [{ path = "ui/dist/**/*", format = "sdist" }]

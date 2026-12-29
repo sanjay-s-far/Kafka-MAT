@@ -1,0 +1,27 @@
+[package]
+name = "kafka-mat"
+version = "0.1.0"
+edition = "2021"
+description = "Kafka monitoring and alerts tool"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false }
+chrono-tz = "0.10"
+getrandom = "0.3"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "pool", "hostname", "tokio1-rustls-tls"] }
+mime_guess = "2"
+rdkafka = { version = "0.40", features = ["ssl-vendored"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal", "net"] }
+
+[profile.release]
+strip = true
+lto = "thin"

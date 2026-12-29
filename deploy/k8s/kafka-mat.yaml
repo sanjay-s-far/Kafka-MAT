@@ -1,0 +1,98 @@
+# GKE or any Kubernetes. Replace IMAGE, PROJECT, REGION and CLUSTER, then:
+#   kubectl create namespace kafka-mat
+#   kubectl -n kafka-mat create secret generic kafka-mat-auth --from-literal=username=admin --from-literal=password='CHOOSE-A-PASSWORD' \
+#     --from-literal=database-url='postgres://kafka_mat:PASSWORD@DB-HOST:5432/kafka_mat'
+#   kubectl apply -f deploy/k8s/kafka-mat.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kafka-mat
+  namespace: kafka-mat
+  annotations:
+    # Workload Identity, for Google Managed Kafka. The Google service account needs
+    # roles/managedkafka.client and a roles/iam.workloadIdentityUser binding to this account.
+    iam.gke.io/gcp-service-account: kafka-mat@PROJECT.iam.gserviceaccount.com
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-mat
+  namespace: kafka-mat
+data:
+  configuration.json: |
+    {
+      "KAFKA_CLUSTERS": [
+        {
+          "KAFKA_CLUSTER_ID": "prod",
+          "KAFKA_CLUSTER_NAME": "Managed Kafka",
+          "KAFKA_CLUSTER_ENVIRONMENT": "production",
+          "KAFKA_CLUSTER_TYPE": "gcp",
+          "KAFKA_BOOTSTRAP_URL": "bootstrap.CLUSTER.REGION.managedkafka.PROJECT.cloud.goog:9092"
+        }
+      ]
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-mat
+  namespace: kafka-mat
+spec:
+  replicas: 1          # Two copies would send every alert twice. Do not scale out.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: { app: kafka-mat }
+  template:
+    metadata:
+      labels: { app: kafka-mat }
+    spec:
+      serviceAccountName: kafka-mat
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: kafka-mat
+          image: IMAGE
+          ports: [{ containerPort: 8787 }]
+          env:
+            - name: KMAT_LOGIN
+              value: enabled
+            - name: KMAT_USERNAME
+              valueFrom:
+                secretKeyRef: { name: kafka-mat-auth, key: username }
+            - name: KMAT_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: kafka-mat-auth, key: password }
+            - name: KMAT_DATABASE_URL
+              valueFrom:
+                secretKeyRef: { name: kafka-mat-auth, key: database-url }
+          # Optional alert channels: put KMAT_SMTP_URL, KMAT_SMTP_USERNAME, KMAT_SMTP_PASSWORD, KMAT_EMAIL_FROM, KMAT_WEBEX_BOT_TOKEN in this secret.
+          envFrom:
+            - secretRef: { name: kafka-mat-alerts, optional: true }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8787 }
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8787 }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/kafka-mat, readOnly: true }
+      volumes:
+        - name: config
+          configMap: { name: kafka-mat }
+---
+# Internal only. To expose it, put an Ingress with TLS (and ideally IAP) in front.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-mat
+  namespace: kafka-mat
+spec:
+  selector: { app: kafka-mat }
+  ports: [{ port: 80, targetPort: 8787 }]

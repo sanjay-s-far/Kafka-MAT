@@ -1,0 +1,7 @@
+data/
+server/target/
+ui/node_modules/
+ui/dist/
+configuration.local.json
+.DS_Store
+.claude/

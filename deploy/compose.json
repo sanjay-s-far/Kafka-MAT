@@ -1,0 +1,11 @@
+{
+  "KAFKA_CLUSTERS": [
+    {
+      "KAFKA_CLUSTER_ID": "local",
+      "KAFKA_CLUSTER_NAME": "Local Kafka",
+      "KAFKA_CLUSTER_ENVIRONMENT": "development",
+      "KAFKA_CLUSTER_TYPE": "apache",
+      "KAFKA_BOOTSTRAP_URL": "kafka:19092"
+    }
+  ]
+}

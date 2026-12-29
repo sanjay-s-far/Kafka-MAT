@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kafka-mat.name" . }}
+  labels: {{- include "kafka-mat.labels" . | nindent 4 }}
+spec:
+  replicas: 1          # Two copies would send every alert twice. Do not scale out.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "kafka-mat.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "kafka-mat.selector" . | nindent 8 }}
+      annotations:
+        # Restarts the pod when the configuration changes.
+        checksum/config: {{ toJson .Values.config | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "kafka-mat.name" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: kafka-mat
+          image: "{{ required "image.repository is required" .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 8787 }
+          {{- with .Values.env }}
+          env:
+            {{- range $name, $value := . }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+          {{- end }}
+          {{- with .Values.existingSecret }}
+          envFrom:
+            - secretRef: { name: {{ . }} }
+          {{- end }}
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/kafka-mat, readOnly: true }
+      volumes:
+        - name: config
+          configMap: { name: {{ include "kafka-mat.name" . }} }

@@ -1,0 +1,11 @@
+# Internal by default. To expose it, put an Ingress with TLS in front.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kafka-mat.name" . }}
+  labels: {{- include "kafka-mat.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector: {{- include "kafka-mat.selector" . | nindent 4 }}
+  ports:
+    - { name: http, port: {{ .Values.service.port }}, targetPort: http }

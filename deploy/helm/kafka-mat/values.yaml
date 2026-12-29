@@ -1,0 +1,39 @@
+image:
+  repository: ""        # required: the image you built from the Dockerfile
+  tag: ""               # defaults to the chart's appVersion
+  pullPolicy: IfNotPresent
+
+# Written as configuration.json. Keys are the same as in the file; see docs/configuration.md.
+# Do not put passwords or tokens here: use existingSecret below.
+config:
+  KMAT_MODE: flexi
+  KAFKA_CLUSTERS:
+    - KAFKA_CLUSTER_ID: local
+      KAFKA_CLUSTER_NAME: Kafka
+      KAFKA_CLUSTER_ENVIRONMENT: production
+      KAFKA_CLUSTER_TYPE: apache
+      KAFKA_BOOTSTRAP_URL: kafka:9092
+
+# Flexi mode needs KMAT_DATABASE_URL (PostgreSQL). Put it in the Secret below, since it holds a password.
+
+# Name of a Secret whose keys become environment variables, for example KMAT_DATABASE_URL, KMAT_PASSWORD,
+# KAFKA_SASL_PASSWORD or KMAT_WEBEX_BOT_TOKEN. They win over config above.
+existingSecret: ""
+
+# Plain environment variables, which also win over config above. Example:
+#   env:
+#     KAFKA_BOOTSTRAP_URL: broker-1:9092
+env: {}
+
+serviceAccount:
+  # For Google Managed Kafka with Workload Identity:
+  #   iam.gke.io/gcp-service-account: kafka-mat@PROJECT.iam.gserviceaccount.com
+  annotations: {}
+
+service:
+  type: ClusterIP
+  port: 80
+
+resources:
+  requests: { cpu: 100m, memory: 256Mi }
+  limits: { memory: 1Gi }

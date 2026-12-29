@@ -1,0 +1,225 @@
+//! History, alert rules and dashboards.
+//! Realtime mode keeps 24 hours in memory. Flexi mode keeps 30 days in PostgreSQL.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use serde_json::Value;
+use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::types::Json;
+
+use crate::model::{AlertEvent, AlertRule};
+use crate::now;
+
+pub enum Store {
+    Memory(Mutex<HashMap<(String, String), VecDeque<(i64, f64)>>>),
+    Postgres(PgPool),
+}
+
+pub const REALTIME_HOURS: i64 = 24;
+pub const FLEXI_HOURS: i64 = 24 * 30;
+/// How many alert events are kept.
+pub const EVENTS_KEPT: usize = 500;
+
+const SCHEMA: &str = include_str!("../../deploy/postgres/schema.sql");
+const TABLES: [&str; 3] = ["kmat_metrics", "kmat_alerts", "kmat_dashboards"];
+
+impl Store {
+    pub fn memory() -> Self {
+        Store::Memory(Mutex::default())
+    }
+
+    /// Connects, and creates the tables if any of them is missing.
+    pub async fn postgres(url: &str) -> Result<Self> {
+        // The URL holds the password, so it is kept out of error messages.
+        let db = PgPoolOptions::new()
+            .max_connections(5)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect(url)
+            .await
+            .context("cannot connect to PostgreSQL, check KMAT_DATABASE_URL")?;
+        let mut missing = Vec::new();
+        for table in TABLES {
+            // Looked up first, so a user without CREATE rights can use tables a DBA made.
+            let found: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL").bind(table).fetch_one(&db).await?;
+            if !found {
+                missing.push(table);
+            }
+        }
+        if !missing.is_empty() {
+            sqlx::raw_sql(SCHEMA)
+                .execute(&db)
+                .await
+                .with_context(|| format!("cannot create {}; run deploy/postgres/schema.sql by hand", missing.join(", ")))?;
+            println!("Created PostgreSQL tables: {}", missing.join(", "));
+        }
+        Ok(Store::Postgres(db))
+    }
+
+    pub fn retention_hours(&self) -> i64 {
+        match self {
+            Store::Memory(_) => REALTIME_HOURS,
+            Store::Postgres(_) => FLEXI_HOURS,
+        }
+    }
+
+    pub async fn record(&self, cluster: &str, ts: i64, samples: &[(String, f64)]) -> Result<()> {
+        let cutoff = ts - self.retention_hours() * 3600;
+        match self {
+            Store::Memory(m) => {
+                let mut m = m.lock().expect("store");
+                for (metric, value) in samples {
+                    m.entry((cluster.into(), metric.clone())).or_default().push_back((ts, *value));
+                }
+                m.retain(|_, q| {
+                    while q.front().is_some_and(|x| x.0 < cutoff) {
+                        q.pop_front();
+                    }
+                    !q.is_empty()
+                });
+            }
+            Store::Postgres(db) => {
+                let (metrics, values): (Vec<&str>, Vec<f64>) = samples.iter().map(|(m, v)| (m.as_str(), *v)).unzip();
+                let mut tx = db.begin().await?;
+                sqlx::query(
+                    "INSERT INTO kmat_metrics (cluster, metric, ts, value)
+                     SELECT $1, s.metric, $2, s.value FROM UNNEST($3::text[], $4::float8[]) AS s(metric, value)",
+                )
+                .bind(cluster)
+                .bind(ts)
+                .bind(metrics)
+                .bind(values)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("DELETE FROM kmat_metrics WHERE ts < $1").bind(cutoff).execute(&mut *tx).await?;
+                tx.commit().await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// At most about 240 averaged points covering the last `secs` seconds.
+    pub async fn series(&self, cluster: &str, metric: &str, secs: i64) -> Result<Vec<(i64, f64)>> {
+        let secs = secs.clamp(60, self.retention_hours() * 3600);
+        let from = now() - secs;
+        let bucket = (secs / 240).max(10);
+        Ok(match self {
+            Store::Memory(m) => {
+                let m = m.lock().expect("store");
+                let mut out: Vec<(i64, f64, u32)> = Vec::new();
+                for &(ts, v) in m.get(&(cluster.into(), metric.into())).into_iter().flatten() {
+                    if ts < from {
+                        continue;
+                    }
+                    let b = ts / bucket * bucket;
+                    match out.last_mut() {
+                        Some(l) if l.0 == b => {
+                            l.1 += v;
+                            l.2 += 1;
+                        }
+                        _ => out.push((b, v, 1)),
+                    }
+                }
+                out.into_iter().map(|(t, s, n)| (t, s / n as f64)).collect()
+            }
+            Store::Postgres(db) => {
+                sqlx::query_as(
+                    "SELECT ts / $4 * $4 AS b, AVG(value) FROM kmat_metrics
+                     WHERE cluster = $1 AND metric = $2 AND ts >= $3 GROUP BY b ORDER BY b",
+                )
+                .bind(cluster)
+                .bind(metric)
+                .bind(from)
+                .bind(bucket)
+                .fetch_all(db)
+                .await?
+            }
+        })
+    }
+
+    /// Saved alert rules and events, oldest first. Empty in Realtime mode.
+    pub async fn alerts(&self) -> Result<(Vec<AlertRule>, Vec<AlertEvent>)> {
+        let Store::Postgres(db) = self else { return Ok(Default::default()) };
+        let rules: Vec<Json<AlertRule>> =
+            sqlx::query_scalar("SELECT body FROM kmat_alerts WHERE kind = 'rule' ORDER BY id").fetch_all(db).await?;
+        let events: Vec<Json<AlertEvent>> =
+            sqlx::query_scalar("SELECT body FROM kmat_alerts WHERE kind = 'event' ORDER BY id").fetch_all(db).await?;
+        Ok((rules.into_iter().map(|r| r.0).collect(), events.into_iter().map(|e| e.0).collect()))
+    }
+
+    /// Replaces all saved rules.
+    pub async fn save_rules(&self, rules: &[AlertRule]) -> Result<()> {
+        let Store::Postgres(db) = self else { return Ok(()) };
+        let mut tx = db.begin().await?;
+        sqlx::query("DELETE FROM kmat_alerts WHERE kind = 'rule'").execute(&mut *tx).await?;
+        for r in rules {
+            sqlx::query("INSERT INTO kmat_alerts (kind, rule_id, cluster, name, ts, body) VALUES ('rule', $1, $2, $3, $4, $5)")
+                .bind(&r.id)
+                .bind(&r.cluster)
+                .bind(&r.name)
+                .bind(now())
+                .bind(Json(r))
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Appends events and drops the oldest beyond `EVENTS_KEPT`.
+    pub async fn add_events(&self, events: &[AlertEvent]) -> Result<()> {
+        let Store::Postgres(db) = self else { return Ok(()) };
+        if events.is_empty() {
+            return Ok(());
+        }
+        let mut tx = db.begin().await?;
+        for e in events {
+            sqlx::query("INSERT INTO kmat_alerts (kind, rule_id, cluster, name, ts, body) VALUES ('event', $1, $2, $3, $4, $5)")
+                .bind(&e.rule)
+                .bind(&e.cluster)
+                .bind(&e.name)
+                .bind(e.ts)
+                .bind(Json(e))
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query(
+            "DELETE FROM kmat_alerts WHERE kind = 'event' AND id <=
+             (SELECT id FROM kmat_alerts WHERE kind = 'event' ORDER BY id DESC OFFSET $1 LIMIT 1)",
+        )
+        .bind(EVENTS_KEPT as i64)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The saved dashboards as a JSON list, or `None` when nothing was ever saved.
+    pub async fn dashboards(&self) -> Result<Option<Vec<Value>>> {
+        let Store::Postgres(db) = self else { return Ok(None) };
+        let rows: Vec<Value> = sqlx::query_scalar("SELECT body FROM kmat_dashboards ORDER BY position").fetch_all(db).await?;
+        Ok((!rows.is_empty()).then_some(rows))
+    }
+
+    /// Replaces all saved dashboards.
+    pub async fn save_dashboards(&self, boards: &[Value]) -> Result<()> {
+        let Store::Postgres(db) = self else { return Ok(()) };
+        let mut tx = db.begin().await?;
+        sqlx::query("DELETE FROM kmat_dashboards").execute(&mut *tx).await?;
+        for (position, b) in boards.iter().enumerate() {
+            let text = |key: &str| b.get(key).and_then(Value::as_str);
+            sqlx::query("INSERT INTO kmat_dashboards (id, cluster, name, position, body) VALUES ($1, $2, $3, $4, $5)")
+                .bind(text("id").context("a dashboard has no id")?)
+                .bind(text("cluster").unwrap_or_default())
+                .bind(text("name").unwrap_or_default())
+                .bind(position as i32)
+                .bind(b)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+}
