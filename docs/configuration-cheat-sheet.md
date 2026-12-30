@@ -113,7 +113,7 @@ your own, see [Database](database.md#use-your-own-postgresql).
 
 ## sign_in
 
-Kafka MAT shows message contents, so enable this before other people can reach it.
+Kafka MAT shows message contents, and can publish messages where you allow it, so enable this before other people can reach it.
 
 ```yaml
 sign_in:
@@ -181,6 +181,7 @@ empty. A cluster without encryption and sign-in needs nothing under `security`.
 | `type` | Kind of cluster, see below | **Required** |
 | `bootstrap_servers` | Brokers as `host:port`, separated by commas | **Required**, except for `demo` |
 | `schema_registry_url` | Address of the Schema Registry | none |
+| `allow_publish` | `true` lets people publish messages to this cluster and mark messages as read, see below | `false`; always on for `demo` |
 | `security` | Encryption and sign-in, see below. Leave it out for an open cluster | none |
 | `gcp` | Sign-in to Google Cloud, for the type `gcp` only, see below | Workload Identity |
 | `properties` | Any other [librdkafka property](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md), as `name: value` | none |
@@ -214,6 +215,20 @@ empty. A cluster without encryption and sign-in needs nothing under `security`.
 
 In Docker, `localhost` means the container itself. For a broker on the same computer, use a name that the container can
 reach, such as `host.docker.internal` in Docker Desktop. The broker must advertise that name too.
+
+### Allowing people to publish
+
+`allow_publish: true` turns on **Utility > Publisher** for every topic of that cluster except those that
+start with an underscore, which belong to Kafka or tools beside it, such as the Schema Registry's `_schemas`.
+It also allows **Mark them as read** in **Utility > Consumer**, which moves a consumer group past downloaded messages, so that its
+application no longer receives them.
+Before you turn it on:
+
+- enable [`sign_in`](#sign_in), because everyone who can open Kafka MAT can then publish;
+- give the Kafka account write permission on the topics concerned, and read permission on the groups. Kafka refuses the
+  others.
+
+Each publish is noted in the log with its topic and place, never its content.
 
 ### Examples
 

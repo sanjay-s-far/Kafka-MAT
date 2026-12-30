@@ -14,7 +14,8 @@ export default function Overview({ meta, cluster, snap, alerts, secs, setSecs, e
   const topics = snap.topics.filter((t) => !t.internal)
   const groups = [...snap.groups].sort((a, b) => b.lag - a.lag)
   const sel = groups.find((g) => g.name === picked) ?? groups[0]
-  const slow = groups.filter((g) => lagStatus(g) !== 'ok').length
+  // A group nobody uses right now is only behind when messages wait for it.
+  const slow = groups.filter((g) => lagStatus(g) !== 'ok' && (g.members || g.lag || g.stale)).length
   const gone = sum(topics.map(missing))
   const copies = sum(topics.map((t) => t.partitions.length))
   const bytesIn = topics.some((t) => t.bytesIn !== null) ? sum(topics.map((t) => t.bytesIn ?? 0)) : null
@@ -97,7 +98,7 @@ export default function Overview({ meta, cluster, snap, alerts, secs, setSecs, e
             <b style={{ color: count || (snap.stale && alerts?.rules.length) ? 'var(--del)' : alerts?.rules.length ? 'var(--ok)' : 'var(--mute)' }}>{count ? `${count} firing` : alerts?.rules.length ? (snap.stale ? 'Unknown' : 'All clear') : ''}</b>
           </div>
           <div className="alert-list">
-            {alerts?.rules.map(({ rule, state }) => {
+            {[...(alerts?.rules ?? [])].sort((a, b) => +b.state.firing - +a.state.firing).map(({ rule, state }) => {
               const v = alertView(snap, { rule, state })
               return (
                 <div className="alert-item" key={rule.id}>

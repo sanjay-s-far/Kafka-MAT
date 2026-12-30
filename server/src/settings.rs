@@ -77,6 +77,7 @@ pub fn describe(cfg: &Config, notifier: &Notifier, addr: &str, flexi: bool) -> V
             row("Bootstrap servers", "cluster.bootstrap_servers", if c.bootstrap.is_empty() { "None" } else { &c.bootstrap }, false),
             row("Schema registry", "cluster.schema_registry_url", c.schema_registry.as_deref().map(masked).unwrap_or_else(|| "Not set".into()), c.schema_registry.is_none()),
         ];
+        rows.push(row("Publish messages", "cluster.allow_publish", if c.allow_publish { "Enabled" } else { "Disabled" }, !c.allow_publish));
         match c.gcp.as_ref().map(|g| &g.auth) {
             Some(GcpAuth::WorkloadIdentity { service_account }) => {
                 rows.push(row("Google sign-in", "cluster.gcp.auth", "workload_identity", false));

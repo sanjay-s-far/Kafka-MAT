@@ -1,0 +1,26 @@
+# Kafka MAT in the test lab. See docs/testing-guide.md.
+server:
+  mode: flexi
+  listen: 0.0.0.0:8787
+
+database:
+  host: postgres
+  port: 5432
+  name: kafka_mat
+  username: kafka_mat
+  password: env:KMAT_DB_PASSWORD
+  ssl_mode: prefer
+
+# Caught by the lab's own mail server and never delivered.
+email:
+  smtp_url: smtp://mailpit:1025
+  from: Kafka MAT <alerts@kafka-mat.test>
+
+clusters:
+  - id: lab
+    name: Test lab
+    environment: test
+    type: apache
+    bootstrap_servers: kafka-1:19092,kafka-2:19092,kafka-3:19092
+    schema_registry_url: http://schema-registry:8081
+    allow_publish: true

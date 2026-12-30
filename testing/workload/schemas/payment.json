@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PaymentFloatingInformation",
+  "type": "object",
+  "properties": {
+    "seq": { "type": "integer", "minimum": 1 },
+    "paymentId": { "type": "string" },
+    "amount": { "type": "number", "exclusiveMinimum": 0 },
+    "currency": { "type": "string", "enum": ["INR", "USD", "EUR", "GBP"] },
+    "method": { "type": "string", "enum": ["CARD", "UPI", "WALLET", "BANK"] }
+  },
+  "required": ["seq", "paymentId", "amount", "currency", "method"],
+  "additionalProperties": false
+}

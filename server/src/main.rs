@@ -1,8 +1,11 @@
 mod alerts;
 mod api;
 mod auth;
+mod avro;
+mod codec;
 mod collector;
 mod config;
+mod jobs;
 mod model;
 mod notify;
 mod settings;
@@ -28,6 +31,7 @@ pub struct ClusterState {
     pub source: Box<dyn source::Source>,
     /// Sign-in to Google Cloud, for the type gcp.
     pub google: Option<Arc<source::gcp::Google>>,
+    pub registry: Option<Arc<codec::Registry>>,
     pub latest: RwLock<Option<model::Snapshot>>,
     pub error: RwLock<Option<String>>,
 }
@@ -37,6 +41,7 @@ pub struct App {
     pub store: store::Store,
     pub alerts: alerts::Alerts,
     pub notifier: notify::Notifier,
+    pub jobs: jobs::Jobs,
     /// Fixed at startup, shown read-only in the UI.
     pub settings: serde_json::Value,
     /// Set when sign-in is enabled.
@@ -76,9 +81,11 @@ async fn main() -> Result<()> {
     for c in &cfg.clusters {
         let named = || format!("cluster {}", c.id);
         let google = c.gcp.as_ref().map(source::gcp::Google::new).transpose().with_context(named)?.map(Arc::new);
+        let registry = c.schema_registry.as_ref().map(|url| Arc::new(codec::Registry::new(url, google.clone())));
         clusters.push(Arc::new(ClusterState {
-            source: source::open(c, google.clone()).with_context(named)?,
+            source: source::open(c, google.clone(), registry.clone()).with_context(named)?,
             google,
+            registry,
             config: c.clone(),
             latest: RwLock::default(),
             error: RwLock::default(),
@@ -89,6 +96,7 @@ async fn main() -> Result<()> {
     let settings = settings::describe(&cfg, &notifier, &addr, flexi);
     let app = Arc::new(App {
         notifier,
+        jobs: jobs::Jobs::new(&addr),
         settings,
         clusters,
         alerts: alerts::Alerts::load(&store).await?,
@@ -101,7 +109,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await.with_context(|| format!("cannot listen on {addr}"))?;
     println!("Kafka MAT on http://{addr} ({} mode)", if flexi { "flexi" } else { "realtime" });
     if app.login.is_none() && !addr.starts_with("127.") {
-        eprintln!("warning: sign-in is disabled in config.yaml, anyone who can reach {addr} can read messages and edit alerts");
+        eprintln!("warning: sign-in is disabled in config.yaml, anyone who can reach {addr} can read messages, publish where allow_publish is true, and edit alerts");
     }
     axum::serve(listener, api::router(app))
         .with_graceful_shutdown(async {

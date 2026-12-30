@@ -4,6 +4,7 @@ import { useBoards, type Boards } from './boards'
 import { brokerHealth, markStale, plural } from './data'
 import { Mark, Plus } from './parts'
 import { Select } from './Select'
+import type { useTheme } from './theme'
 import AlertSheet, { blankRule } from './AlertSheet'
 import Alerts from './pages/Alerts'
 import Clusters from './pages/Clusters'
@@ -13,6 +14,7 @@ import Overview from './pages/Overview'
 import Schemas from './pages/Schemas'
 import Settings from './pages/Settings'
 import { Topics, TopicDetail } from './pages/Topics'
+import { Consumer, Publisher, UTILITIES } from './pages/Utility'
 
 export type PageProps = {
   meta: Meta
@@ -33,9 +35,16 @@ const NAV: [string, string, string][] = [
   ['alerts', 'Alerts', 'M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 21h4'],
   ['dashboards', 'Dashboards', 'M4 4h16v16H4zM4 10h16M10 10v10'],
   ['schemas', 'Schemas', 'M8 4c-3 0-3 2-3 4s0 3-2 4c2 1 2 2 2 4s0 4 3 4M16 4c3 0 3 2 3 4s0 3 2 4c-2 1-2 2-2 4s0 4-3 4'],
+  ['utility', 'Utility', 'M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4'],
   ['clusters', 'Clusters', 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9'],
   ['settings', 'Settings', 'M4 8h9M19 8h1M4 16h1M11 16h9M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8 19a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'],
 ]
+
+const Icon = ({ d, size = 18 }: { d: string; size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+    <path d={d} />
+  </svg>
+)
 
 const route = () => location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent)
 
@@ -47,10 +56,9 @@ const stored = (key: string) => {
   }
 }
 
-export default function App({ user, signOut }: { user: string | null; signOut: () => void }) {
+export default function App({ theme, user, signOut }: { theme: ReturnType<typeof useTheme>; user: string | null; signOut: () => void }) {
   const [[page = '', item], setRoute] = useState(route)
   const [clusterId, setClusterId] = useState(() => stored('kmat.cluster'))
-  const [theme, setTheme] = useState(() => stored('kmat.colors') ?? 'light')
   const [live, setLive] = useState(true)
   const [secs, setSecs] = useState(3600)
   const [sheet, setSheet] = useState<Rule | null>(null)
@@ -64,11 +72,6 @@ export default function App({ user, signOut }: { user: string | null; signOut: (
     addEventListener('hashchange', onHash)
     return () => removeEventListener('hashchange', onHash)
   }, [])
-
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark')
-    localStorage.setItem('kmat.colors', theme)
-  }, [theme])
 
   const meta = usePoll<Meta>('/meta')
   const cluster = meta.data?.clusters.find((c) => c.id === clusterId) ?? meta.data?.clusters[0]
@@ -96,9 +99,9 @@ export default function App({ user, signOut }: { user: string | null; signOut: (
     groups: snap.data?.groups.length,
     alerts: mine?.rules.length || undefined,
   }
-  const dark = theme === 'dark'
-  const themeLabel = dark ? 'Switch to light theme' : 'Switch to dark theme'
+  const themeLabel = theme.dark ? 'Switch to light theme' : 'Switch to dark theme'
   const board = item ?? boards.boards[0]?.id
+  const utility = item ?? UTILITIES[0][0]
 
   return (
     <div className="app">
@@ -129,7 +132,7 @@ export default function App({ user, signOut }: { user: string | null; signOut: (
           <Plus />
           New alert
         </button>
-        <button type="button" className="round quiet" aria-label={themeLabel} title={themeLabel} onClick={() => setTheme(dark ? 'light' : 'dark')}>
+        <button type="button" className="round quiet" aria-label={themeLabel} title={themeLabel} onClick={theme.toggle}>
           <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
             <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeWidth="1.6" />
             <path d="M9 2a7 7 0 0 1 0 14z" fill="currentColor" />
@@ -153,7 +156,7 @@ export default function App({ user, signOut }: { user: string | null; signOut: (
               onChange={(id) => {
                 setClusterId(id)
                 localStorage.setItem('kmat.cluster', id)
-                go(page)
+                go(page, ...(page === 'utility' && item ? [item] : []))
               }}
             />
           </div>
@@ -161,13 +164,21 @@ export default function App({ user, signOut }: { user: string | null; signOut: (
             {NAV.map(([key, label, d]) => (
               <div key={key}>
                 <a className="row" href={href(key)} aria-current={page === key ? 'page' : undefined}>
-                  <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                    <path d={d} />
-                  </svg>
+                  <Icon d={d} />
                   <span className="grow">{label}</span>
                   <span className="count num">{counts[key]}</span>
                 </a>
                 {key === 'dashboards' && page === 'dashboards' && <BoardMenu boards={boards} active={board} onNew={() => setEditBoard(true)} onPick={() => setEditBoard(false)} />}
+                {key === 'utility' && page === 'utility' && (
+                  <div className="subnav">
+                    {UTILITIES.map(([id, name, d]) => (
+                      <a key={id} className="row" href={href('utility', id)} aria-current={utility === id ? 'true' : undefined}>
+                        <Icon d={d} size={16} />
+                        {name}
+                      </a>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -212,6 +223,8 @@ export default function App({ user, signOut }: { user: string | null; signOut: (
             <Alerts {...props} />
           ) : page === 'schemas' ? (
             <Schemas key={cluster.id} {...props} />
+          ) : page === 'utility' ? (
+            utility === 'consumer' ? <Consumer key={cluster.id} {...props} /> : <Publisher key={cluster.id} {...props} />
           ) : (
             <Overview key={cluster.id} {...props} />
           )}

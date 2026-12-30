@@ -1,0 +1,130 @@
+[
+  {
+    "topic": "Order.processing",
+    "format": "json",
+    "sent": 300000,
+    "stored": 300000,
+    "failed": 0,
+    "seconds": 1.016,
+    "messagesPerSecond": 295277,
+    "bytes": 24151158,
+    "averageBytes": 80.5,
+    "megabytesPerSecond": 23.77,
+    "storeDelayMs": {
+      "p50": 238.8,
+      "p95": 542.7,
+      "p99": 587.0,
+      "max": 622.3
+    },
+    "offsets": {
+      "0": 60360,
+      "1": 61308,
+      "2": 60240,
+      "3": 59508,
+      "4": 58584
+    },
+    "onTopic": 300000
+  },
+  {
+    "topic": "user.loyalty",
+    "format": "avro",
+    "sent": 100000,
+    "stored": 100000,
+    "failed": 0,
+    "seconds": 0.513,
+    "messagesPerSecond": 194830,
+    "bytes": 2546301,
+    "averageBytes": 25.5,
+    "megabytesPerSecond": 4.96,
+    "storeDelayMs": {
+      "p50": 14.8,
+      "p95": 43.5,
+      "p99": 57.9,
+      "max": 74.4
+    },
+    "offsets": {
+      "0": 25005,
+      "1": 24995,
+      "2": 25005,
+      "3": 24995
+    },
+    "onTopic": 100000
+  },
+  {
+    "topic": "user.metadata",
+    "format": "protobuf",
+    "sent": 150000,
+    "stored": 150000,
+    "failed": 0,
+    "seconds": 0.478,
+    "messagesPerSecond": 313650,
+    "bytes": 4894614,
+    "averageBytes": 32.6,
+    "megabytesPerSecond": 10.23,
+    "storeDelayMs": {
+      "p50": 14.3,
+      "p95": 44.6,
+      "p99": 57.4,
+      "max": 63.0
+    },
+    "offsets": {
+      "0": 37508,
+      "1": 37492,
+      "2": 37507,
+      "3": 37493
+    },
+    "onTopic": 150000
+  },
+  {
+    "topic": "payment.floating.information",
+    "format": "jsonschema",
+    "sent": 250000,
+    "stored": 250000,
+    "failed": 0,
+    "seconds": 3.946,
+    "messagesPerSecond": 63351,
+    "bytes": 23034790,
+    "averageBytes": 92.1,
+    "megabytesPerSecond": 5.84,
+    "storeDelayMs": {
+      "p50": 15.0,
+      "p95": 25.6,
+      "p99": 33.8,
+      "max": 62.2
+    },
+    "offsets": {
+      "0": 50129,
+      "1": 49802,
+      "2": 50047,
+      "3": 50120,
+      "4": 49902
+    },
+    "onTopic": 250000
+  },
+  {
+    "topic": "final.check.out.status",
+    "format": "text",
+    "sent": 200000,
+    "stored": 200000,
+    "failed": 0,
+    "seconds": 0.647,
+    "messagesPerSecond": 309182,
+    "bytes": 8422227,
+    "averageBytes": 42.1,
+    "megabytesPerSecond": 13.02,
+    "storeDelayMs": {
+      "p50": 481.2,
+      "p95": 603.2,
+      "p99": 613.4,
+      "max": 614.5
+    },
+    "offsets": {
+      "0": 44405,
+      "1": 83191,
+      "2": 33205,
+      "3": 4,
+      "4": 39195
+    },
+    "onTopic": 200000
+  }
+]

@@ -1,11 +1,16 @@
 //! Every 10 seconds: snapshot each cluster, derive rates, store history, check alerts.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::alerts::{offline, under_replicated};
 use crate::model::{Snapshot, Topic};
 use crate::{App, ClusterState, REFRESH_SECS};
+
+/// Totals change steadily, so one a minute is enough and saves space.
+const COUNT_SECS: i64 = 60;
+const AHEAD: &str = "group.ahead:";
 
 fn derive_rates(prev: &Snapshot, cur: &mut Snapshot) {
     let dt = (cur.ts - prev.ts).max(1) as f64;
@@ -54,6 +59,40 @@ fn derive_rates(prev: &Snapshot, cur: &mut Snapshot) {
     }
 }
 
+/// Counts what a group reads. The sum of its positions is not enough: a partition it reads for the first time would add
+/// everything that was ever written there, and going back to read again would look like nothing was read.
+#[derive(Default)]
+struct Reads {
+    /// Last known position in each partition. One that is missing for a while is not forgotten.
+    positions: HashMap<(String, i32), i64>,
+    total: i64,
+}
+
+impl Reads {
+    /// How far the positions are above the total. Stored, so that counting goes on after a restart.
+    fn ahead(&self) -> i64 {
+        self.positions.values().sum::<i64>() - self.total
+    }
+}
+
+/// `ahead` holds what earlier runs stored.
+fn count_reads(groups: &mut HashMap<String, Reads>, ahead: &HashMap<String, f64>, cur: &mut Snapshot) {
+    for g in cur.groups.iter_mut().filter(|g| !g.topics.is_empty()) {
+        let now = g.topics.iter().flat_map(|t| t.partitions.iter().map(|p| ((t.topic.clone(), p.id), p.committed)));
+        let r = groups.entry(g.name.clone()).or_insert_with(|| {
+            let positions: HashMap<_, _> = now.clone().collect();
+            let total = positions.values().sum::<i64>() - ahead.get(&g.name).map_or(0, |v| *v as i64);
+            Reads { positions, total }
+        });
+        for (partition, position) in now {
+            if let Some(before) = r.positions.insert(partition, position) {
+                r.total += (position - before).max(0);
+            }
+        }
+        g.read_total = r.total;
+    }
+}
+
 fn samples(s: &Snapshot) -> Vec<(String, f64)> {
     let public = || s.topics.iter().filter(|t| !t.internal);
     let mut out = vec![
@@ -79,10 +118,33 @@ fn samples(s: &Snapshot) -> Vec<(String, f64)> {
     out
 }
 
+/// Running totals, from which the message counts of any period are worked out. A partition that cannot be read
+/// would make its total drop, so the total is left out until all can be.
+fn counts(s: &Snapshot, reads: &HashMap<String, Reads>) -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    for t in s.topics.iter().filter(|t| !t.internal && t.partitions.iter().all(|p| p.end >= 0)) {
+        out.push((format!("topic.count:{}", t.name), t.partitions.iter().map(|p| p.end as f64).sum()));
+    }
+    for g in s.groups.iter().filter(|g| !g.topics.is_empty()) {
+        out.push((format!("group.count:{}", g.name), g.read_total as f64));
+        // Zero for most groups, and then not worth a row.
+        if let Some(ahead) = reads.get(&g.name).map(Reads::ahead).filter(|a| *a != 0) {
+            out.push((format!("{AHEAD}{}", g.name), ahead as f64));
+        }
+    }
+    out
+}
+
 async fn collect(app: Arc<App>, c: Arc<ClusterState>) {
     let mut tick = tokio::time::interval(Duration::from_secs(REFRESH_SECS));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut prev: Option<Snapshot> = None;
+    let mut counted = 0;
+    let mut reads = HashMap::new();
+    let ahead = app.store.newest(&c.config.id, AHEAD).await.unwrap_or_else(|e| {
+        eprintln!("[{}] cannot load message counts: {e:#}", c.config.id);
+        HashMap::new()
+    });
     loop {
         tick.tick().await;
         let source = c.clone();
@@ -96,6 +158,14 @@ async fn collect(app: Arc<App>, c: Arc<ClusterState>) {
             }
         };
         *c.error.write().expect("error") = None;
+
+        count_reads(&mut reads, &ahead, &mut snap);
+        if snap.ts - counted >= COUNT_SECS {
+            counted = snap.ts;
+            if let Err(e) = app.store.record(&c.config.id, snap.ts, &counts(&snap, &reads)).await {
+                eprintln!("[{}] cannot store message counts: {e:#}", c.config.id);
+            }
+        }
 
         // The first snapshot has no rates yet, so it is neither shown nor recorded.
         let measured = prev.is_some();
@@ -134,5 +204,59 @@ async fn collect(app: Arc<App>, c: Arc<ClusterState>) {
 pub fn start(app: &Arc<App>) {
     for c in &app.clusters {
         tokio::spawn(collect(app.clone(), c.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Group, GroupPartition, GroupTopic};
+
+    /// Counts one snapshot after the other, each given as the group's position in some partitions.
+    fn totals(reads: &mut HashMap<String, Reads>, ahead: &HashMap<String, f64>, steps: &[&[(i32, i64)]]) -> Vec<i64> {
+        let step = |positions: &&[(i32, i64)]| {
+            let partitions = positions.iter().map(|(id, committed)| GroupPartition { id: *id, committed: *committed, end: 0, lag: 0 }).collect();
+            let group = Group { name: "g".into(), topics: vec![GroupTopic { topic: "t".into(), partitions }], ..Default::default() };
+            let mut s = Snapshot { groups: vec![group], ..Default::default() };
+            count_reads(reads, ahead, &mut s);
+            s.groups[0].read_total
+        };
+        steps.iter().map(step).collect()
+    }
+
+    #[test]
+    fn only_messages_read_are_counted() {
+        let mut reads = HashMap::new();
+        let steps: [&[(i32, i64)]; 6] = [
+            &[(0, 1_000_000)],
+            // A second partition, which already holds two million messages.
+            &[(0, 1_000_010), (1, 2_000_000)],
+            &[(0, 1_000_020), (1, 2_000_005)],
+            // One cannot be read for a while.
+            &[(0, 1_000_030)],
+            // Back at the beginning of partition 0, to read it again.
+            &[(0, 0), (1, 2_000_006)],
+            &[(0, 500), (1, 2_000_006)],
+        ];
+        let seen = totals(&mut reads, &HashMap::new(), &steps);
+        assert_eq!(seen, [1_000_000, 1_000_010, 1_000_025, 1_000_035, 1_000_036, 1_000_536]);
+
+        // After a restart it goes on from there, with what was read in the meantime.
+        let ahead = HashMap::from([("g".to_string(), reads["g"].ahead() as f64)]);
+        assert_eq!(totals(&mut HashMap::new(), &ahead, &[&[(0, 520), (1, 2_000_006)]]), [1_000_556]);
+    }
+
+    #[tokio::test]
+    async fn totals_keep_the_time_they_were_measured() {
+        let store = crate::store::Store::memory();
+        let now = crate::now();
+        // In long periods several measurements share a stretch, and the last one counts.
+        let day = 86_400;
+        let start = (now - 7200) / 360 * 360;
+        for (at, v) in [(start + 10, 5.0), (start + 200, 9.0), (start + 370, 12.0)] {
+            store.record("c", at, &[("topic.count:t".into(), v), ("group.ahead:g:1".into(), v)]).await.unwrap();
+        }
+        assert_eq!(store.series("c", "topic.count:t", day).await.unwrap(), [(start + 200, 9.0), (start + 370, 12.0)]);
+        assert_eq!(store.newest("c", AHEAD).await.unwrap(), HashMap::from([("g:1".to_string(), 12.0)]));
     }
 }

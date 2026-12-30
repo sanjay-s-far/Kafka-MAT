@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { go, href, type Group, type Snapshot } from '../api'
 import type { PageProps } from '../App'
-import { COLOR, k1, lagStatus, mainTopic, n0, plural, sum, WORD } from '../data'
-import { Back, ChartCard, Head, Kpis, PartitionBars, Ranges, Segments } from '../parts'
+import { COLOR, consumed, k1, lagStatus, mainTopic, n0, plural, sum, WORD } from '../data'
+import { Back, ChartCard, CountCard, Head, Kpis, PartitionBars, Ranges, Segments } from '../parts'
 
 export function Groups({ snap }: PageProps) {
   const [filter, setFilter] = useState<'all' | 'behind' | 'ok' | 'none'>('all')
@@ -105,6 +105,7 @@ export function GroupDetail({ meta, cluster, snap, secs, setSecs, editAlert, nam
       <div className="cols">
         <ChartCard title="Messages waiting" cluster={cluster.id} secs={secs} lines={[{ name: 'Waiting', metric: `group.lag:${g.name}`, color: s === 'behind' ? 'var(--del)' : 'var(--acc)' }]} />
         <ChartCard title="Messages read a second" cluster={cluster.id} secs={secs} lines={[{ name: 'Read', metric: `group.rate_out:${g.name}`, color: 'var(--acc)' }]} />
+        {g.topics.length > 0 && <CountCard title="Messages read" cluster={cluster.id} secs={secs} metric={`group.count:${g.name}`} now={consumed(snap, g)} />}
       </div>
       <div className="cols top-align">
         <div className="stack" style={{ flex: '1 1 440px' }}>

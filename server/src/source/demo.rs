@@ -1,6 +1,8 @@
 //! A simulated shop cluster, so the app can be tried without a broker.
 
-use anyhow::{bail, Result};
+use std::sync::Mutex;
+
+use anyhow::{bail, ensure, Context, Result};
 
 use super::Source;
 use crate::model::*;
@@ -30,13 +32,18 @@ const GROUPS: &[(&str, &str, usize, f64)] = &[
     ("review-moderation", "reviews.submitted", 0, 410.0),
 ];
 
+/// How many published messages the demo remembers.
+const REMEMBERED: usize = 100;
+
 pub struct DemoSource {
     born: i64,
+    /// Messages sent from the Publisher page, newest first.
+    published: Mutex<Vec<Record>>,
 }
 
 impl DemoSource {
     pub fn new() -> Self {
-        Self { born: now() }
+        Self { born: now(), published: Mutex::default() }
     }
 
     /// Offset of a partition at time `t`: a steady rate with a slow wave on top.
@@ -132,6 +139,7 @@ impl Source for DemoSource {
                     members: *members,
                     lag: partitions.iter().map(|p| p.lag).sum(),
                     rate_out: 0.0,
+                    read_total: 0,
                     topics: vec![GroupTopic { topic: topic.to_string(), partitions }],
                 }
             })
@@ -161,5 +169,83 @@ impl Source for DemoSource {
                 }
             })
             .collect())
+    }
+
+    /// Published messages come first, then simulated ones, so what was just sent can be found again.
+    fn read(&self, req: &ReadRequest, _bounds: &Bounds, each: &mut dyn FnMut(Record) -> Result<()>) -> Result<Option<&'static str>> {
+        let since = match req.from {
+            Start::Time(ms) => ms,
+            _ => i64::MIN,
+        };
+        let wanted = |r: &Record| req.topics.contains(&r.topic) && r.ts.is_some_and(|ts| ts >= since);
+        let mut messages: Vec<Record> = self.published.lock().expect("published").iter().filter(|r| wanted(r)).take(req.limit).cloned().collect();
+        let share = (req.limit - messages.len()).div_ceil(req.topics.len().max(1));
+        for topic in &req.topics {
+            let simulated = self.messages(topic, share)?.into_iter().map(|m| Record {
+                topic: topic.clone(),
+                partition: m.partition,
+                offset: m.offset,
+                ts: m.ts,
+                key: m.key.map(|k| k.as_bytes().into()),
+                value: m.value.map(|v| v.as_bytes().into()),
+                headers: Vec::new(),
+            });
+            messages.extend(simulated.filter(|r| wanted(r)));
+        }
+        messages.truncate(req.limit);
+        messages.sort_by_key(|m| (m.ts, m.offset));
+        messages.into_iter().try_for_each(each)?;
+        Ok(None)
+    }
+
+    fn publish(&self, topic: &str, partition: Option<i32>, msg: &Outgoing) -> Result<Published> {
+        let ti = TOPICS.iter().position(|x| x.0 == topic).with_context(|| format!("topic {topic} does not exist"))?;
+        let parts = TOPICS[ti].1;
+        let partition = partition.unwrap_or_else(|| msg.key.iter().flatten().fold(0, |h: i32, b| (h * 31 + i32::from(*b)) % parts));
+        ensure!((0..parts).contains(&partition), "topic {topic} has no partition {partition}");
+        let offset = self.end(ti, partition, now());
+        let mut published = self.published.lock().expect("published");
+        published.insert(
+            0,
+            Record {
+                topic: topic.into(),
+                partition,
+                offset,
+                ts: Some(now() * 1000),
+                key: msg.key.as_ref().map(|k| k[..].into()),
+                value: Some(msg.value[..].into()),
+                headers: msg.headers.iter().map(|(k, v)| (k.clone(), Some(v.as_bytes().into()))).collect(),
+            },
+        );
+        published.truncate(REMEMBERED);
+        Ok(Published { partition, offset })
+    }
+
+    fn commit(&self, _group: &str, _next: &[(String, i32, i64)]) -> Result<()> {
+        bail!("the demo's consumer groups are simulated, so they cannot be moved")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_published_message_can_be_read_back() {
+        let demo = DemoSource::new();
+        let msg = Outgoing { key: Some("k".into()), value: "hello".into(), headers: vec![] };
+        demo.publish("orders.created", Some(2), &msg).unwrap();
+        let read = |topic: &str| {
+            let req = ReadRequest { topics: vec![topic.into()], group: None, from: Start::Latest, limit: 5 };
+            let mut found = Vec::new();
+            let bounds = Bounds { time: std::time::Duration::from_secs(1), bytes: 1 << 20 };
+            demo.read(&req, &bounds, &mut |r| Ok(found.push(r))).unwrap();
+            found
+        };
+        let found = read("orders.created");
+        assert_eq!(found.len(), 5);
+        assert!(found.iter().any(|m| m.partition == 2 && m.value.as_ref().is_some_and(|v| v.text == "hello")));
+        assert!(read("orders.status").iter().all(|m| m.value.as_ref().is_some_and(|v| v.text != "hello")));
+        assert!(demo.publish("orders.created", Some(99), &msg).is_err());
     }
 }

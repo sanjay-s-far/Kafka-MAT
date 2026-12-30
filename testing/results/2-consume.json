@@ -1,0 +1,125 @@
+[
+  {
+    "topic": "Order.processing",
+    "group": "order-processing-service",
+    "consumers": 5,
+    "read": 300000,
+    "different": 300000,
+    "highest": 300000,
+    "repeated": 0,
+    "seconds": 0.141,
+    "messagesPerSecond": 2128026,
+    "perConsumer": [
+      58584,
+      61308,
+      60240,
+      59508,
+      60360
+    ],
+    "endToEndMs": {
+      "p50": 158735.4,
+      "p95": 159066.1,
+      "p99": 159089.2,
+      "max": 159093.8
+    },
+    "missing": 0
+  },
+  {
+    "topic": "user.loyalty",
+    "group": "user-loyalty-service",
+    "consumers": 4,
+    "read": 100000,
+    "different": 100000,
+    "highest": 100000,
+    "repeated": 0,
+    "seconds": 0.198,
+    "messagesPerSecond": 504006,
+    "perConsumer": [
+      24995,
+      25005,
+      25005,
+      24995
+    ],
+    "endToEndMs": {
+      "p50": 158547.3,
+      "p95": 158696.6,
+      "p99": 158706.3,
+      "max": 158709.2
+    },
+    "missing": 0
+  },
+  {
+    "topic": "user.metadata",
+    "group": "user-metadata-service",
+    "consumers": 4,
+    "read": 150000,
+    "different": 150000,
+    "highest": 150000,
+    "repeated": 0,
+    "seconds": 0.09,
+    "messagesPerSecond": 1668843,
+    "perConsumer": [
+      37493,
+      37507,
+      37508,
+      37492
+    ],
+    "endToEndMs": {
+      "p50": 158618.7,
+      "p95": 158802.5,
+      "p99": 158813.8,
+      "max": 158816.9
+    },
+    "missing": 0
+  },
+  {
+    "topic": "payment.floating.information",
+    "group": "payment-information-service",
+    "consumers": 5,
+    "read": 250000,
+    "different": 250000,
+    "highest": 250000,
+    "repeated": 0,
+    "seconds": 1.101,
+    "messagesPerSecond": 227134,
+    "perConsumer": [
+      49802,
+      50129,
+      49902,
+      50120,
+      50047
+    ],
+    "endToEndMs": {
+      "p50": 159492.3,
+      "p95": 160801.9,
+      "p99": 160926.2,
+      "max": 160952.0
+    },
+    "missing": 0
+  },
+  {
+    "topic": "final.check.out.status",
+    "group": "checkout-status-service",
+    "consumers": 5,
+    "read": 200000,
+    "different": 200000,
+    "highest": 200000,
+    "repeated": 0,
+    "seconds": 0.086,
+    "messagesPerSecond": 2333682,
+    "perConsumer": [
+      4,
+      33205,
+      39195,
+      44405,
+      83191
+    ],
+    "endToEndMs": {
+      "p50": 160087.2,
+      "p95": 160182.6,
+      "p99": 160183.2,
+      "max": 160183.5
+    },
+    "missing": 0
+  }
+]

@@ -1,15 +1,20 @@
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::extract::{Path, Query, State};
-use axum::http::{header, StatusCode, Uri};
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::io::AsyncReadExt;
 
-use crate::model::{AlertEvent, AlertRule};
+use crate::codec::{self, Schema};
+use crate::jobs::{FileFormat, Job};
+use crate::model::{AlertEvent, AlertRule, Bounds, Format, NewMessage, Outgoing, Published, ReadRequest, ReadResult, Start};
 use crate::notify::Delivery;
 use crate::source::gcp::is_google_api;
 use crate::{auth, now, App, ClusterState, REFRESH_SECS};
@@ -55,6 +60,7 @@ async fn meta(State(app): S) -> Res<Value> {
                 "kind": c.config.kind,
                 "bootstrap": c.config.bootstrap,
                 "schemaRegistry": c.config.schema_registry.is_some() || c.config.kind == "demo",
+                "allowPublish": c.config.allow_publish,
                 "error": *c.error.read().expect("error"),
             })
         })
@@ -102,6 +108,290 @@ async fn messages(State(app): S, Path((id, topic)): Path<(String, String)>, Quer
     let limit = q.limit.unwrap_or(30).clamp(1, 200);
     let list = tokio::task::spawn_blocking(move || c.source.messages(&topic, limit)).await??;
     Ok(Json(list).into_response())
+}
+
+/// The most messages the page shows and saves by itself. It keeps them all in memory. More than this goes into a zip file.
+const READ_LIMIT: usize = 25_000;
+const READ_BOUNDS: Bounds = Bounds { time: Duration::from_secs(30), bytes: 64 << 20 };
+const EXPORT_LIMIT: usize = 500_000;
+/// One upload with many messages.
+const BULK_BYTES: usize = 128 << 20;
+const BULK_MESSAGES: usize = 500_000;
+
+fn bad<T>(m: impl Into<String>) -> Result<T, ApiError> {
+    Err(ApiError(StatusCode::BAD_REQUEST, m.into()))
+}
+
+#[derive(Deserialize)]
+struct ReadQuery {
+    /// Without a topic, every topic the group reads.
+    topic: Option<String>,
+    group: Option<String>,
+    /// latest | beginning | time | committed
+    from: String,
+    /// Milliseconds since 1970, for `time`.
+    since: Option<i64>,
+    limit: Option<usize>,
+}
+
+fn read_request(c: &ClusterState, q: ReadQuery, most: usize) -> Result<ReadRequest, ApiError> {
+    let from = match (q.from.as_str(), q.since) {
+        ("latest", _) => Start::Latest,
+        ("beginning", _) => Start::Beginning,
+        ("time", Some(ms)) => Start::Time(ms),
+        ("time", None) => return bad("Choose a time to start from"),
+        ("committed", _) if q.group.is_some() => Start::Committed,
+        _ => return bad("Unknown place to start from"),
+    };
+    let topics = match (&q.topic, &q.group) {
+        (Some(t), _) => vec![t.clone()],
+        (None, Some(g)) => {
+            let latest = c.latest.read().expect("latest");
+            let group = latest.as_ref().and_then(|s| s.groups.iter().find(|x| x.name == *g));
+            group.map(|g| g.topics.iter().map(|t| t.topic.clone()).collect()).unwrap_or_default()
+        }
+        (None, None) => return bad("Choose a topic or a consumer group"),
+    };
+    if topics.is_empty() {
+        return bad("This consumer group has not read any topic yet");
+    }
+    let group = q.group.filter(|_| matches!(from, Start::Committed));
+    Ok(ReadRequest { topics, group, from, limit: q.limit.unwrap_or(1000).clamp(1, most) })
+}
+
+async fn read(State(app): S, Path(id): Path<String>, Query(q): Query<ReadQuery>) -> Res<ReadResult> {
+    let c = cluster(&app, &id)?;
+    let req = read_request(&c, q, READ_LIMIT)?;
+    let result = tokio::task::spawn_blocking(move || {
+        let mut messages = Vec::new();
+        let stopped = c.source.read(&req, &READ_BOUNDS, &mut |r| {
+            messages.push(r);
+            Ok(())
+        })?;
+        messages.sort_by(|a, b| (a.ts, &a.topic, a.partition, a.offset).cmp(&(b.ts, &b.topic, b.partition, b.offset)));
+        anyhow::Ok(ReadResult { messages, stopped })
+    });
+    Ok(Json(result.await??))
+}
+
+/// Both of these change the cluster, so they share one switch.
+fn may_write(c: &ClusterState, what: &str) -> Result<(), ApiError> {
+    if c.config.allow_publish {
+        return Ok(());
+    }
+    Err(ApiError(StatusCode::FORBIDDEN, format!("{what} is off for this cluster. Set allow_publish to true in config.yaml")))
+}
+
+fn may_publish(c: &ClusterState, topic: &str) -> Result<(), ApiError> {
+    may_write(c, "Publishing")?;
+    if topic.is_empty() {
+        return bad("Choose a topic to publish to");
+    }
+    // By convention these belong to Kafka and tools beside it. A stray message in _schemas can stop the Schema Registry.
+    if topic.starts_with('_') {
+        return bad("Topics that start with an underscore belong to Kafka or its tools, so nothing can be published to them");
+    }
+    Ok(())
+}
+
+/// The schema to write with, for the format that needs one.
+async fn schema(c: &ClusterState, format: Format, subject: Option<String>) -> Result<Option<Arc<Schema>>, ApiError> {
+    if format != Format::Schema {
+        return Ok(None);
+    }
+    let Some(registry) = c.registry.clone() else { return bad("This cluster has no Schema Registry in config.yaml") };
+    let Some(subject) = subject.filter(|s| !s.is_empty()) else { return bad("Choose a schema") };
+    Ok(Some(tokio::task::spawn_blocking(move || registry.latest(&subject)).await??))
+}
+
+fn encode(text: Bytes, format: Format, schema: Option<&Schema>) -> anyhow::Result<Bytes> {
+    match (format, schema) {
+        (Format::Schema, Some(s)) => Ok(s.encode(&text)?.into()),
+        (Format::Json, _) => codec::check_json(&text).map(|()| text),
+        _ => Ok(text),
+    }
+}
+
+async fn publish(State(app): S, Path(id): Path<String>, Json(msg): Json<NewMessage>) -> Res<Published> {
+    let c = cluster(&app, &id)?;
+    may_publish(&c, &msg.topic)?;
+    if msg.headers.iter().any(|(name, _)| name.trim().is_empty()) {
+        return bad("Give every header a name");
+    }
+    let schema = schema(&c, msg.format, msg.subject).await?;
+    let value = match encode(msg.value.into(), msg.format, schema.as_deref()) {
+        Ok(v) => v,
+        Err(e) => return bad(format!("Nothing was published. The message cannot be sent: {e:#}")),
+    };
+    let out = Outgoing { key: msg.key.map(Into::into), value, headers: msg.headers };
+    let topic = msg.topic.clone();
+    let done = tokio::task::spawn_blocking(move || c.source.publish(&msg.topic, msg.partition, &out)).await??;
+    println!("Published to {topic} on {id}, partition {}, offset {}", done.partition, done.offset);
+    Ok(Json(done))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BulkQuery {
+    topic: String,
+    partition: Option<i32>,
+    #[serde(default)]
+    format: Format,
+    subject: Option<String>,
+    /// Field of each JSON message to use as its key.
+    key_field: Option<String>,
+}
+
+/// Every line of `body` as a message. If any line is wrong, says which, and nothing is sent.
+fn split(body: &Bytes, format: Format, schema: Option<&Schema>, key_field: Option<&str>) -> Result<Vec<Outgoing>, String> {
+    const SHOWN: usize = 5;
+    let start = if body.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 };
+    let (mut out, mut wrong, mut problems, mut from) = (Vec::new(), 0, Vec::new(), start);
+    for (i, line) in body[start..].split(|b| *b == b'\n').enumerate() {
+        let range = from..from + line.strip_suffix(b"\r").unwrap_or(line).len();
+        from += line.len() + 1;
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        if out.len() == BULK_MESSAGES {
+            return Err(format!("Send at most {BULK_MESSAGES} messages at a time"));
+        }
+        let text = body.slice(range);
+        let made = encode(text.clone(), format, schema).and_then(|value| Ok(Outgoing { key: key_of(&text, key_field)?, value, headers: Vec::new() }));
+        match made {
+            Ok(m) => out.push(m),
+            Err(e) => {
+                wrong += 1;
+                if problems.len() < SHOWN {
+                    problems.push(format!("Line {}: {e:#}.", i + 1));
+                }
+            }
+        }
+    }
+    match (wrong, out.is_empty()) {
+        (0, false) => Ok(out),
+        (0, true) => Err("There are no messages to publish".into()),
+        _ => Err(format!("Nothing was published, because {wrong} of {} lines cannot be sent. {}", wrong + out.len(), problems.join(" "))),
+    }
+}
+
+fn key_of(text: &Bytes, field: Option<&str>) -> anyhow::Result<Option<Bytes>> {
+    let Some(field) = field else { return Ok(None) };
+    let value: Value = serde_json::from_slice(text)?;
+    match &value[field] {
+        Value::String(s) => Ok(Some(s.clone().into())),
+        v @ (Value::Number(_) | Value::Bool(_)) => Ok(Some(v.to_string().into())),
+        _ => anyhow::bail!("has no field {field} to use as the key"),
+    }
+}
+
+fn started(job: Option<Arc<Job>>, what: &str) -> Res<Value> {
+    match job {
+        Some(j) => Ok(Json(j.view())),
+        None => Err(ApiError(StatusCode::CONFLICT, format!("Another {what} is running. Try again when it has finished"))),
+    }
+}
+
+/// Pages of other sites can send plain text here without asking, but not this type. The other routes need JSON, which
+/// protects them the same way.
+const BULK_TYPE: &str = "application/octet-stream";
+
+async fn publish_bulk(State(app): S, Path(id): Path<String>, Query(q): Query<BulkQuery>, headers: HeaderMap, body: Bytes) -> Res<Value> {
+    if headers.get(header::CONTENT_TYPE).is_none_or(|t| t != BULK_TYPE) {
+        return Err(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE, format!("Send the messages with the content type {BULK_TYPE}")));
+    }
+    let c = cluster(&app, &id)?;
+    may_publish(&c, &q.topic)?;
+    let schema = schema(&c, q.format, q.subject).await?;
+    let key_field = q.key_field.filter(|k| !k.is_empty());
+    let messages = tokio::task::spawn_blocking(move || split(&body, q.format, schema.as_deref(), key_field.as_deref())).await?;
+    let messages = match messages {
+        Ok(m) => m,
+        Err(why) => return bad(why),
+    };
+    started(app.jobs.publish(c, q.topic, q.partition, messages)?, "bulk publish")
+}
+
+#[derive(Deserialize)]
+struct Export {
+    #[serde(flatten)]
+    read: ReadQuery,
+    format: FileFormat,
+    /// Move the group past these messages once the page has the file.
+    #[serde(default)]
+    advance: bool,
+}
+
+async fn export(State(app): S, Path(id): Path<String>, Json(e): Json<Export>) -> Res<Value> {
+    let c = cluster(&app, &id)?;
+    let name = [e.read.group.as_deref(), e.read.topic.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("-");
+    let req = read_request(&c, e.read, EXPORT_LIMIT)?;
+    if e.advance {
+        may_write(&c, "Marking messages as read")?;
+        if req.group.is_none() {
+            return bad("Only messages that a consumer group has not read yet can be marked as read");
+        }
+    }
+    started(app.jobs.export(c, req, name, e.format, e.advance)?, "export")
+}
+
+fn job(app: &App, id: &str) -> Result<Arc<Job>, ApiError> {
+    app.jobs.get(id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "This job is no longer known. The server may have restarted".into()))
+}
+
+async fn job_view(State(app): S, Path(id): Path<String>) -> Res<Value> {
+    Ok(Json(job(&app, &id)?.view()))
+}
+
+/// The page has the whole file, so it is deleted here, and the group moves if that was asked for.
+async fn job_saved(State(app): S, Path(id): Path<String>) -> Res<Value> {
+    let job = job(&app, &id)?;
+    let done = job.clone();
+    tokio::task::spawn_blocking(move || done.saved()).await?;
+    Ok(Json(job.view()))
+}
+
+async fn job_file(State(app): S, Path(id): Path<String>) -> Result<Response, ApiError> {
+    let job = job(&app, &id)?;
+    let gone = || ApiError(StatusCode::GONE, "This file is not on the server. It is deleted after the download, or when it is old".into());
+    let path = job.file().ok_or_else(gone)?;
+    let file = tokio::fs::File::open(&path).await.map_err(|_| gone())?;
+    let size = file.metadata().await?.len();
+    let name = format!("{}.zip", job.view()["name"].as_str().unwrap_or("messages").replace(|c: char| !c.is_ascii_alphanumeric() && !"._-".contains(c), "_"));
+    let body = futures_util::stream::unfold(file, |mut file| async move {
+        let mut chunk = vec![0; 64 << 10];
+        match file.read(&mut chunk).await {
+            Ok(0) => None,
+            Ok(n) => {
+                chunk.truncate(n);
+                Some((Ok(Bytes::from(chunk)), file))
+            }
+            Err(e) => Some((Err(e), file)),
+        }
+    });
+    let headers = [
+        (header::CONTENT_TYPE, "application/zip".to_string()),
+        (header::CONTENT_LENGTH, size.to_string()),
+        (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+        (header::CACHE_CONTROL, "no-store".to_string()),
+    ];
+    Ok((headers, Body::from_stream(body)).into_response())
+}
+
+#[derive(Deserialize)]
+struct NextOffset {
+    topic: String,
+    partition: i32,
+    offset: i64,
+}
+
+/// Marks messages as read for a group, after the page has them.
+async fn advance(State(app): S, Path((id, group)): Path<(String, String)>, Json(next): Json<Vec<NextOffset>>) -> Result<StatusCode, ApiError> {
+    let c = cluster(&app, &id)?;
+    may_write(&c, "Marking messages as read")?;
+    let next: Vec<_> = next.into_iter().map(|n| (n.topic, n.partition, n.offset)).collect();
+    tokio::task::spawn_blocking(move || c.source.commit(&group, &next)).await??;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn registry(c: &Arc<ClusterState>, url: &str, path: &[&str]) -> Result<Value, ApiError> {
@@ -316,6 +606,14 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/clusters/{id}/snapshot", get(snapshot))
         .route("/api/clusters/{id}/series", get(series))
         .route("/api/clusters/{id}/topics/{topic}/messages", get(messages))
+        .route("/api/clusters/{id}/read", get(read))
+        .route("/api/clusters/{id}/publish", post(publish))
+        .route("/api/clusters/{id}/publish/bulk", post(publish_bulk).layer(DefaultBodyLimit::max(BULK_BYTES)))
+        .route("/api/clusters/{id}/export", post(export))
+        .route("/api/clusters/{id}/groups/{group}/advance", post(advance))
+        .route("/api/jobs/{id}", get(job_view))
+        .route("/api/jobs/{id}/file", get(job_file))
+        .route("/api/jobs/{id}/saved", post(job_saved))
         .route("/api/clusters/{id}/schemas", get(subjects))
         .route("/api/clusters/{id}/schemas/{subject}", get(versions))
         .route("/api/alerts", get(rules).post(add_rule))
@@ -334,4 +632,34 @@ pub fn router(app: Arc<App>) -> Router {
         .fallback(ui)
         .layer(middleware::from_fn(auth::same_origin))
         .with_state(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(body: &str, format: Format, key: Option<&str>) -> Result<Vec<Outgoing>, String> {
+        split(&body.to_string().into(), format, None, key)
+    }
+
+    #[test]
+    fn every_line_becomes_one_message() {
+        let out = lines("\u{feff}one\r\n\n  \ntwo, 2\n three", Format::Text, None).unwrap();
+        let values: Vec<_> = out.iter().map(|m| std::str::from_utf8(&m.value).unwrap()).collect();
+        assert_eq!(values, ["one", "two, 2", " three"]);
+        assert!(lines("\n \n", Format::Text, None).is_err());
+    }
+
+    #[test]
+    fn one_wrong_line_stops_them_all() {
+        let why = lines("{\"id\": 1}\n\n{oops}\n[2]", Format::Json, None).err().unwrap();
+        assert!(why.starts_with("Nothing was published, because 1 of 3 lines cannot be sent. Line 3: not valid JSON"), "{why}");
+    }
+
+    #[test]
+    fn the_key_comes_from_a_field() {
+        let out = lines("{\"id\": 7, \"n\": \"a\"}", Format::Json, Some("id")).unwrap();
+        assert_eq!(out[0].key.as_deref(), Some(&b"7"[..]));
+        assert!(lines("{\"n\": \"a\"}", Format::Json, Some("id")).is_err());
+    }
 }

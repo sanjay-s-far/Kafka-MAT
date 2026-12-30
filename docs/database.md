@@ -54,7 +54,7 @@ There are three. Everything else is in the code or in memory.
 | Column | Type | Meaning |
 |---|---|---|
 | `cluster` | text | The cluster's `id` |
-| `metric` | text | For example `cluster.lag`, `topic.rate_in:orders.created` or `group.lag:billing` |
+| `metric` | text | For example `cluster.lag`, `topic.rate_in:orders.created`, `topic.count:orders.created` or `group.lag:billing` |
 | `ts` | bigint | Unix time in seconds |
 | `value` | double precision | The measurement |
 
@@ -87,15 +87,17 @@ The newest 500 events are kept. Events stay after their rule is deleted.
 ## Storage requirements
 
 Each collection, every 10 seconds, writes one row for each of these: 5 to 7 cluster totals, each topic, and two for
-each consumer group. A row with its indexes takes about 210 bytes.
+each consumer group. Once a minute it adds one message count for each topic and each group, and a second one
+for a group whose positions differ from what it has read (`group.ahead`), so that counting goes on after a restart. A row
+with its indexes takes about 210 bytes.
 
-`rows in 30 days = (7 + topics + 2 × groups) × 259,200`
+`rows in 30 days = (7 + topics + 2 × groups) × 259,200 + (topics + groups) × 43,200`
 
 | Topics | Groups | Rows | Disk |
 |---|---|---|---|
-| 10 | 5 | 7 million | about 1.5 GB |
-| 100 | 50 | 54 million | about 11 GB |
-| 500 | 200 | 235 million | about 50 GB |
+| 10 | 5 | 8 million | about 1.6 GB |
+| 100 | 50 | 60 million | about 13 GB |
+| 500 | 200 | 265 million | about 56 GB |
 
 Size the database for your cluster, and use `realtime` mode if you do not need history or alerts.
 

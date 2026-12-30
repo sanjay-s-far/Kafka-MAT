@@ -1,0 +1,27 @@
+[
+  {
+    "topic": "final.check.out.status",
+    "group": "checkout-status-service",
+    "consumers": 5,
+    "read": 40000,
+    "different": 40000,
+    "highest": 200000,
+    "repeated": 0,
+    "seconds": 0.019,
+    "messagesPerSecond": 2123698,
+    "perConsumer": [
+      0,
+      0,
+      22249,
+      17751,
+      0
+    ],
+    "endToEndMs": {
+      "p50": 256896.0,
+      "p95": 256963.6,
+      "p99": 256964.2,
+      "max": 256964.4
+    },
+    "missing": 0
+  }
+]

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, SIGNED_OUT } from './api'
 import App from './App'
 import SignIn from './pages/SignIn'
+import { useTheme } from './theme'
 
 type Session = { loginEnabled: boolean; signedIn: boolean; username: string | null }
 
@@ -9,6 +10,7 @@ type Session = { loginEnabled: boolean; signedIn: boolean; username: string | nu
 export default function Root() {
   const [session, setSession] = useState<Session>()
   const [error, setError] = useState('')
+  const theme = useTheme()
 
   const check = () =>
     api<Session>('/session').then(
@@ -20,12 +22,6 @@ export default function Root() {
     )
 
   useEffect(() => {
-    // The app sets this itself once it is shown; the sign-in page needs it too.
-    try {
-      document.documentElement.classList.toggle('dark', localStorage.getItem('kmat.colors') === 'dark')
-    } catch {
-      // Storage is blocked: stay with the light theme.
-    }
     check()
     addEventListener(SIGNED_OUT, check)
     return () => removeEventListener(SIGNED_OUT, check)
@@ -39,5 +35,5 @@ export default function Root() {
       </div>
     )
   if (!session.signedIn) return <SignIn done={check} />
-  return <App user={session.username} signOut={() => api('/logout', { method: 'POST' }).finally(check)} />
+  return <App theme={theme} user={session.username} signOut={() => api('/logout', { method: 'POST' }).finally(check)} />
 }
