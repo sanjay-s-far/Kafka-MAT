@@ -174,6 +174,81 @@ export function Chart({ cluster, lines, secs, height = 150, raise }: {
   )
 }
 
+/** How many messages, in even stretches of time. Worked out from a running total, so it is exact and survives restarts. */
+export function CountChart({ cluster, metric, secs, now, height = 150 }: {
+  cluster: string
+  metric: string
+  secs: number
+  /** The total right now, which is newer than the stored history. */
+  now: Point
+  height?: number
+}) {
+  const { data, error } = usePoll<Point[]>(series(cluster, metric, secs))
+  const [hover, setHover] = useState<number | null>(null)
+  const points = [...(data ?? []).filter((p) => p[0] < now[0]), now]
+  if (points.length < 2)
+    return (
+      <div className="waiting" style={{ height: height + 48 }}>
+        {error ?? 'Counts appear after a minute.'}
+      </div>
+    )
+
+  // Totals are stored once a minute, so shorter stretches would be uneven.
+  const slots = Math.min(48, Math.floor(secs / 60))
+  const width = secs / slots
+  const begin = now[0] - secs
+  const counts: number[] = Array(slots).fill(0)
+  points.forEach((p, i) => {
+    if (i) counts[Math.min(slots - 1, Math.max(0, Math.floor((p[0] - begin) / width)))] += Math.max(0, p[1] - points[i - 1][1])
+  })
+  const hi = nice(Math.max(1, ...counts) * 1.1)
+  const at = hover !== null && hover < slots ? hover : null
+  const span = width < 5400 ? `${Math.round(width / 60)} min` : `${+(width / 3600).toFixed(1)} h`
+
+  return (
+    <>
+      <div className="chart-keys num">
+        <span><i style={{ background: 'var(--acc)' }} />In this period <b>{n0(sum(counts))}</b></span>
+        <span>{at === null ? `Each bar is ${span}` : <>{clock(begin + at * width, secs)} to {clock(begin + (at + 1) * width, secs)} <b>{n0(counts[at])}</b></>}</span>
+      </div>
+      <div className="chart-box">
+        <div className="plot counts" style={{ height }} role="img" aria-label={`${n0(sum(counts))} messages in this period`} onPointerLeave={() => setHover(null)}>
+          {counts.map((c, i) => (
+            <div key={i} onPointerEnter={() => setHover(i)}>
+              <i style={{ height: c ? `max(2px, ${(c / hi) * 100}%)` : 0, opacity: at === null || at === i ? 1 : 0.5 }} />
+            </div>
+          ))}
+        </div>
+        <div className="y-axis num">
+          <span>{axis(hi)}</span>
+          <span>{axis(hi / 2)}</span>
+          <span>0</span>
+        </div>
+      </div>
+      <div className="x-axis num">
+        <span>{clock(begin, secs)}</span>
+        <span>{clock(begin + secs / 2, secs)}</span>
+        <span>Now</span>
+      </div>
+    </>
+  )
+}
+
+export function CountCard({ title, ...chart }: { title: string } & Parameters<typeof CountChart>[0]) {
+  return (
+    <section aria-label={title} className="card" style={{ flex: '1 1 400px', padding: '18px 20px 14px' }}>
+      <h2>{title}</h2>
+      <CountChart {...chart} />
+    </section>
+  )
+}
+
+export const Bar = ({ label, part, color = 'var(--acc)' }: { label: string; part: number; color?: string }) => (
+  <div className="bar" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.floor(part * 100)}>
+    <i style={{ width: `${Math.min(1, part) * 100}%`, background: color }} />
+  </div>
+)
+
 export function ChartCard({ title, ...chart }: { title: string } & Parameters<typeof Chart>[0]) {
   return (
     <section aria-label={title} className="card" style={{ flex: '1 1 400px', padding: '18px 20px 14px' }}>

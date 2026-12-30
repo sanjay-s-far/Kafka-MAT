@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, type Meta, type Snapshot } from './api'
 
-export type Kind = 'lag' | 'traffic' | 'parts' | 'number'
+export type Kind = 'lag' | 'traffic' | 'flow' | 'read' | 'published' | 'parts' | 'number'
+/** Widgets about a topic. The others are about a consumer group. */
+export const ON_TOPIC: Kind[] = ['traffic', 'published']
 export type Widget = { id: string; kind: Kind; target: string; wide?: boolean }
 export type Board = { id: string; name: string; cluster: string; widgets: Widget[] }
 

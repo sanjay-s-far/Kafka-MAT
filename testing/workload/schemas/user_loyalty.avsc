@@ -1,0 +1,12 @@
+{
+  "type": "record",
+  "name": "UserLoyalty",
+  "namespace": "shop",
+  "fields": [
+    { "name": "seq", "type": "long" },
+    { "name": "userId", "type": "string" },
+    { "name": "tier", "type": { "type": "enum", "name": "Tier", "symbols": ["BRONZE", "SILVER", "GOLD", "PLATINUM"] } },
+    { "name": "points", "type": "int" },
+    { "name": "referrer", "type": ["null", "string"], "default": null }
+  ]
+}

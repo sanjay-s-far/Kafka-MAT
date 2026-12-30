@@ -91,7 +91,8 @@ kafka-mat.example.com {
 With another proxy, forward the `X-Forwarded-Proto` header so that the session cookie is marked as secure.
 
 **Limit Kafka permissions.** Create a dedicated Kafka account that can read and describe topics and describe consumer
-groups. Kafka MAT never writes to Kafka.
+groups. Add write permission only on topics that people may publish to, and only for clusters with
+[`allow_publish: true`](configuration-cheat-sheet.md#allowing-people-to-publish).
 
 ## 4. Operate it
 

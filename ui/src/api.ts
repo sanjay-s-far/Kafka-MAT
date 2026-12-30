@@ -46,6 +46,7 @@ export type Cluster = {
   kind: string
   bootstrap: string
   schemaRegistry: boolean
+  allowPublish: boolean
   error: string | null
 }
 export type Meta = { mode: 'flexi' | 'realtime'; retentionHours: number; refreshSecs: number; version: string; clusters: Cluster[] }
@@ -77,14 +78,35 @@ export type RuleState = { firing: boolean; active: boolean; value: number | null
 export type AlertEvent = { ts: number; rule: string; name: string; cluster: string; state: string; value: number; to: string }
 export type AlertData = { rules: { rule: Rule; state: RuleState }[]; events: AlertEvent[] }
 
+/** Work the server does in the background: publishing many messages, or packing many into a zip file. */
+export type Job = {
+  id: string
+  kind: 'publish' | 'export'
+  name: string
+  status: 'running' | 'done' | 'failed'
+  error: string | null
+  total: number
+  done: number
+  failed: number
+  reasons: string[]
+  partitions: { id: number; first: number; last: number; count: number }[]
+  ms: number
+  perSecond: number
+  /** A zip file is waiting to be downloaded. */
+  ready: boolean
+  downloaded: boolean
+  details: { files?: { file: string; messages: number }[]; bytes?: number; stopped?: 'limit' | 'size' | 'time' | null; advancing?: string; advanced?: string; advanceError?: string }
+}
+
 /** Fired when the server no longer accepts the session. */
 export const SIGNED_OUT = 'kmat:signed-out'
 
-export async function api<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+/** `raw` sends text or a file as it is. */
+export async function api<T>(path: string, init?: { method?: string; body?: unknown; raw?: string | Blob }): Promise<T> {
   const res = await fetch('/api' + path, {
     method: init?.method,
-    headers: init?.body ? { 'content-type': 'application/json' } : undefined,
-    body: init?.body ? JSON.stringify(init.body) : undefined,
+    headers: init?.body ? { 'content-type': 'application/json' } : init?.raw ? { 'content-type': 'text/plain' } : undefined,
+    body: init?.body ? JSON.stringify(init.body) : init?.raw,
   })
   if (!res.ok) {
     if (res.status === 401 && path !== '/login') dispatchEvent(new Event(SIGNED_OUT))
@@ -127,6 +149,31 @@ export function usePoll<T>(path: string | null, every = 10) {
   }, [path, every, bump])
   const current = state.path === path
   return { data: current ? state.data : undefined, error: current ? state.error : undefined, reload: () => setBump((n) => n + 1) }
+}
+
+/** Follows a job until nothing about it changes any more. */
+export function useJob() {
+  const [job, setJob] = useState<Job>()
+  const [error, setError] = useState('')
+  const waiting = job?.status === 'running' || job?.ready || (!!job?.details.advancing && !job.downloaded)
+  useEffect(() => {
+    if (!job || !waiting) return
+    const t = setTimeout(() => {
+      api<Job>(`/jobs/${job.id}`).then(setJob, (e) => {
+        setError(e.message)
+        setJob(undefined)
+      })
+    }, 400)
+    return () => clearTimeout(t)
+  }, [job, waiting])
+  return {
+    job,
+    error,
+    follow: (j?: Job) => {
+      setError('')
+      setJob(j)
+    },
+  }
 }
 
 export const series = (cluster: string, metric: string, secs: number) =>

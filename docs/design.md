@@ -39,7 +39,7 @@ The UI follows the "Kafka MAT" design canvas (light and dark boards).
 - Header with search, pause, **New alert** and the theme switch; sidebar with cluster, pages and broker health.
 - **The overview answers one question first:** is anything falling behind? Then key numbers, live flow, alerts,
   charts, and groups with lag per partition.
-- Light is the default, with a dark theme. Colours are the CSS variables at the top of `ui/src/styles.css`.
+- Light and dark themes. The system's setting is the default, and the switch in the header overrides it. Colours are the CSS variables at the top of `ui/src/styles.css`.
 - Inter for text and JetBrains Mono for names, both bundled.
 - Dropdowns are drawn by the app (`ui/src/Select.tsx`). `⌘K` / `Ctrl+K` focuses the search box.
 
@@ -47,7 +47,8 @@ The UI follows the "Kafka MAT" design canvas (light and dark boards).
 
 Overview, Topics (partitions, traffic, latest messages), Consumer groups (lag per partition, consumers), Dashboards
 (widgets that can be dragged into order and set to half or full width), Alerts (email and Webex, schedule, editable
-message), Schemas (versions and field changes), Clusters, Settings (read only).
+message), Schemas (versions and field changes), Utility (Publisher sends messages in any format, Consumer saves messages to a file),
+Clusters, Settings (read only).
 
 ## Alerts
 
@@ -74,8 +75,9 @@ See [deployment.md](deployment.md) and [configuration-cheat-sheet.md](configurat
 
 ## Security
 
-The app can read messages, so treat it as sensitive. Enable sign-in in `config.yaml` whenever others can reach it,
-put TLS in front of it, and give its Kafka principal read and describe rights only.
+The app can read and publish messages, so treat it as sensitive. Enable sign-in in `config.yaml` whenever others can reach it,
+put TLS in front of it, and give its Kafka principal read and describe rights, plus write only on topics people may
+publish to. Publishing is off for real clusters until `allow_publish` is set.
 
 ## Status of this draft
 
@@ -90,4 +92,4 @@ Next, in order:
 4. Broker metrics (bytes, disk, CPU) through JMX or Cloud Monitoring; the Kafka protocol does not provide them.
 5. Teams and Slack alert channels.
 6. Postgres as an option when more than one replica is needed.
-7. Avro, Protobuf and JSON Schema decoding in the message browser.
+7. Schemas that refer to other schemas.

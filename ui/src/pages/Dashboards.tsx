@@ -1,12 +1,20 @@
 import { useRef, useState } from 'react'
 import { go } from '../api'
 import type { PageProps } from '../App'
-import type { Board, Boards, Kind, Widget } from '../boards'
-import { k1, lagStatus, mainTopic, plural } from '../data'
-import { Chart, Head, PartitionBars, Plus, Ranges } from '../parts'
+import { ON_TOPIC, type Board, type Boards, type Kind, type Widget } from '../boards'
+import { consumed, k1, lagStatus, mainTopic, plural, written } from '../data'
+import { Chart, CountChart, Head, PartitionBars, Plus, Ranges } from '../parts'
 import { Select } from '../Select'
 
-const KINDS: Record<Kind, string> = { lag: 'Lag chart', traffic: 'Traffic chart', parts: 'Lag per partition', number: 'Single number' }
+const KINDS: Record<Kind, string> = {
+  lag: 'Lag chart',
+  flow: 'Produced and read',
+  read: 'Messages read',
+  parts: 'Lag per partition',
+  number: 'Single number',
+  traffic: 'Traffic chart',
+  published: 'Messages published',
+}
 
 type Props = PageProps & { boards: Boards; id?: string; edit: boolean; setEdit: (e: boolean) => void }
 
@@ -19,7 +27,7 @@ export default function Dashboards({ meta, cluster, snap, secs, setSecs, boards,
   const board: Board | undefined = boards.boards.find((b) => b.id === id) ?? boards.boards[0]
   if (!board) return null
 
-  const targets = kind === 'traffic' ? snap.topics.filter((t) => !t.internal).map((t) => t.name) : snap.groups.map((g) => g.name)
+  const targets = ON_TOPIC.includes(kind) ? snap.topics.filter((t) => !t.internal).map((t) => t.name) : snap.groups.map((g) => g.name)
   const picked = targets.includes(target) ? target : targets[0]
   const widgets = board.widgets
   const save = (next: Widget[]) => boards.save({ ...board, widgets: next })
@@ -92,7 +100,7 @@ export default function Dashboards({ meta, cluster, snap, secs, setSecs, boards,
           >
             <div className="widget-head">
               <h2 className="ellipsis">
-                <a href={`#/${w.kind === 'traffic' ? 'topics' : 'groups'}/${encodeURIComponent(w.target)}`}>{w.target}</a>
+                <a href={`#/${ON_TOPIC.includes(w.kind) ? 'topics' : 'groups'}/${encodeURIComponent(w.target)}`}>{w.target}</a>
               </h2>
               <span className="grow mute small ellipsis">{KINDS[w.kind]}</span>
               {edit && (
@@ -124,10 +132,17 @@ export default function Dashboards({ meta, cluster, snap, secs, setSecs, boards,
 
 function Body({ w, cluster, secs, snap }: { w: Widget; cluster: string; secs: number; snap: PageProps['snap'] }) {
   if (w.kind === 'traffic') return <Chart cluster={cluster} secs={secs} height={170} lines={[{ name: 'Produced', metric: `topic.rate_in:${w.target}`, color: 'var(--acc)' }]} />
+  if (w.kind === 'published') return <CountChart cluster={cluster} secs={secs} height={170} metric={`topic.count:${w.target}`} now={written(snap, w.target)} />
   const g = snap.groups.find((x) => x.name === w.target)
   if (!g) return <p className="mute">This group is not on the cluster.</p>
   const behind = lagStatus(g) === 'behind'
   if (w.kind === 'lag') return <Chart cluster={cluster} secs={secs} height={170} lines={[{ name: 'Waiting', metric: `group.lag:${w.target}`, color: behind ? 'var(--del)' : 'var(--acc)' }]} />
+  if (w.kind === 'read') return <CountChart cluster={cluster} secs={secs} height={170} metric={`group.count:${w.target}`} now={consumed(snap, g)} />
+  if (w.kind === 'flow') {
+    const read = { name: 'Read', metric: `group.rate_out:${w.target}`, color: 'var(--acc)' }
+    const topic = mainTopic(g)?.topic
+    return <Chart cluster={cluster} secs={secs} height={170} lines={topic ? [{ name: 'Produced', metric: `topic.rate_in:${topic}`, color: 'var(--acc)' }, read] : [read]} />
+  }
   if (w.kind === 'parts')
     return (
       <div style={{ paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>

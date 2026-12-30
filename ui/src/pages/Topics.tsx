@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { api, go, href, type Topic } from '../api'
 import type { PageProps } from '../App'
-import { COLOR, health, k1, kept, lagStatus, missing, n0, plural, readers, size, sum, WORD } from '../data'
-import { Back, ChartCard, Head, Kpis, Ranges, Segments, Switch } from '../parts'
+import { COLOR, health, k1, kept, lagStatus, missing, n0, plural, readers, size, sum, WORD, written } from '../data'
+import { Back, ChartCard, CountCard, Head, Kpis, Ranges, Segments, Switch } from '../parts'
 
 const sized = (n: number | null, per = '') => size(n, per).join(' ').trim()
 
@@ -151,6 +151,7 @@ export function TopicDetail({ meta, cluster, snap, secs, setSecs, editAlert, nam
       {!t.internal && (
         <div className="cols">
           <ChartCard title="Messages a second" cluster={cluster.id} secs={secs} lines={[{ name: 'Produced', metric: `topic.rate_in:${t.name}`, color: 'var(--acc)' }]} />
+          <CountCard title="Messages published" cluster={cluster.id} secs={secs} metric={`topic.count:${t.name}`} now={written(snap, t.name)} />
         </div>
       )}
       <div className="cols top-align">

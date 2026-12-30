@@ -1,0 +1,17 @@
+                                 brokers       API  database      page
+written Order.processing                      505,412    505,412    505,412    505,412 SAME
+read order-processing-service                 505,412    505,412    505,412    505,412 SAME
+waiting order-processing-service                    0          0          0 SAME
+written user.loyalty                          200,408    200,408    200,408    200,408 SAME
+read user-loyalty-service                     200,408    200,408    200,408    200,408 SAME
+waiting user-loyalty-service                        0          0          0 SAME
+written user.metadata                         405,411    405,411    405,411    405,411 SAME
+read user-metadata-service                    405,411    405,411    405,411    405,411 SAME
+waiting user-metadata-service                       0          0          0 SAME
+written payment.floating.information          350,408    350,408    350,408    350,408 SAME
+read payment-information-service              350,408    350,408    350,408    350,408 SAME
+waiting payment-information-service                 0          0          0 SAME
+written final.check.out.status                680,441    680,441    680,441    680,441 SAME
+read checkout-status-service                  680,441    680,441    680,441    680,441 SAME
+waiting checkout-status-service                     0          0          0 SAME
+ALL SAME

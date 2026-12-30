@@ -7,6 +7,9 @@ use crate::alerts::{offline, under_replicated};
 use crate::model::{Snapshot, Topic};
 use crate::{App, ClusterState, REFRESH_SECS};
 
+/// Totals change steadily, so one a minute is enough and saves space.
+const COUNT_SECS: i64 = 60;
+
 fn derive_rates(prev: &Snapshot, cur: &mut Snapshot) {
     let dt = (cur.ts - prev.ts).max(1) as f64;
     for t in &mut cur.topics {
@@ -79,10 +82,24 @@ fn samples(s: &Snapshot) -> Vec<(String, f64)> {
     out
 }
 
+/// Running totals, from which the message counts of any period are worked out. A partition that cannot be read
+/// would make its total drop, so the total is left out until all can be.
+fn counts(s: &Snapshot) -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    for t in s.topics.iter().filter(|t| !t.internal && t.partitions.iter().all(|p| p.end >= 0)) {
+        out.push((format!("topic.count:{}", t.name), t.partitions.iter().map(|p| p.end as f64).sum()));
+    }
+    for g in s.groups.iter().filter(|g| !g.topics.is_empty()) {
+        out.push((format!("group.count:{}", g.name), g.topics.iter().flat_map(|t| &t.partitions).map(|p| p.committed as f64).sum()));
+    }
+    out
+}
+
 async fn collect(app: Arc<App>, c: Arc<ClusterState>) {
     let mut tick = tokio::time::interval(Duration::from_secs(REFRESH_SECS));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut prev: Option<Snapshot> = None;
+    let mut counted = 0;
     loop {
         tick.tick().await;
         let source = c.clone();
@@ -96,6 +113,13 @@ async fn collect(app: Arc<App>, c: Arc<ClusterState>) {
             }
         };
         *c.error.write().expect("error") = None;
+
+        if snap.ts - counted >= COUNT_SECS {
+            counted = snap.ts;
+            if let Err(e) = app.store.record(&c.config.id, snap.ts, &counts(&snap)).await {
+                eprintln!("[{}] cannot store message counts: {e:#}", c.config.id);
+            }
+        }
 
         // The first snapshot has no rates yet, so it is neither shown nor recorded.
         let measured = prev.is_some();

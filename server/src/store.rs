@@ -110,11 +110,12 @@ impl Store {
         Ok(())
     }
 
-    /// At most about 240 averaged points covering the last `secs` seconds.
+    /// At most about 240 points covering the last `secs` seconds: averages, or for running totals the last of each stretch.
     pub async fn series(&self, cluster: &str, metric: &str, secs: i64) -> Result<Vec<(i64, f64)>> {
         let secs = secs.clamp(60, self.retention_hours() * 3600);
         let from = now() - secs;
         let bucket = (secs / 240).max(10);
+        let total = metric.contains(".count:");
         Ok(match self {
             Store::Memory(m) => {
                 let m = m.lock().expect("store");
@@ -125,6 +126,7 @@ impl Store {
                     }
                     let b = ts / bucket * bucket;
                     match out.last_mut() {
+                        Some(l) if l.0 == b && total => l.1 = l.1.max(v),
                         Some(l) if l.0 == b => {
                             l.1 += v;
                             l.2 += 1;
@@ -136,13 +138,14 @@ impl Store {
             }
             Store::Postgres(db) => {
                 sqlx::query_as(
-                    "SELECT ts / $4 * $4 AS b, AVG(value) FROM kmat_metrics
+                    "SELECT ts / $4 * $4 AS b, CASE WHEN $5 THEN MAX(value) ELSE AVG(value) END FROM kmat_metrics
                      WHERE cluster = $1 AND metric = $2 AND ts >= $3 GROUP BY b ORDER BY b",
                 )
                 .bind(cluster)
                 .bind(metric)
                 .bind(from)
                 .bind(bucket)
+                .bind(total)
                 .fetch_all(db)
                 .await?
             }

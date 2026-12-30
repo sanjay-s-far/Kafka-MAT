@@ -46,6 +46,8 @@ pub struct ClusterConfig {
     pub kind: String,
     pub bootstrap: String,
     pub schema_registry: Option<String>,
+    /// May messages be published from the UI? Always true for the type demo.
+    pub allow_publish: bool,
     /// Set for the type gcp.
     pub gcp: Option<GcpConfig>,
     /// librdkafka properties, including those from the named `security` keys.
@@ -131,6 +133,7 @@ struct RawCluster {
     r#type: Option<String>,
     bootstrap_servers: Option<String>,
     schema_registry_url: Option<String>,
+    allow_publish: Option<bool>,
     security: Option<RawSecurity>,
     gcp: Option<RawGcp>,
     properties: Option<BTreeMap<String, Value>>,
@@ -302,6 +305,7 @@ fn cluster(number: usize, c: RawCluster, env: Env) -> Result<ClusterConfig> {
         environment: value(c.environment, &key("environment"), env)?.unwrap_or_default(),
         bootstrap: bootstrap.unwrap_or_default(),
         schema_registry: value(c.schema_registry_url, &key("schema_registry_url"), env)?,
+        allow_publish: kind == "demo" || c.allow_publish.unwrap_or(false),
         gcp,
         properties,
         kind,
@@ -374,6 +378,18 @@ mod tests {
             ("ssl.ca.location", "/ca.pem"),
         ];
         assert_eq!(c.properties, expected.map(|(k, v)| (k.to_string(), v.to_string())).into());
+    }
+
+    #[test]
+    fn publishing_is_off_unless_allowed() {
+        let allowed = |kind: &str, rest: &str| {
+            let text = format!("{REALTIME}clusters: [{{id: a, type: {kind}, bootstrap_servers: b:9092{rest}}}]");
+            load(&text, &[]).unwrap().clusters[0].allow_publish
+        };
+        assert!(!allowed("apache", "") && !allowed("apache", ", allow_publish: "));
+        assert!(allowed("apache", ", allow_publish: true"));
+        // The demo has no Kafka behind it.
+        assert!(allowed("demo", ", allow_publish: false"));
     }
 
     #[test]

@@ -150,6 +150,10 @@ h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
 .x-axis { display: flex; justify-content: space-between; padding: 8px 46px 0 0; font-size: 12px; line-height: 16px; color: var(--mute); }
 .waiting { display: flex; align-items: center; justify-content: center; text-align: center; color: var(--mute); margin-top: 12px; border: 1px dashed var(--line); border-radius: 10px; }
 
+.plot.counts { display: flex; align-items: flex-end; }
+.counts > div { flex: 1; min-width: 0; height: 100%; padding: 0 1px; display: flex; align-items: flex-end; }
+.counts i { width: 100%; border-radius: 2px 2px 0 0; background: var(--acc); }
+
 /* partition bars */
 .bars { display: flex; align-items: flex-end; border-bottom: 1px solid var(--line); }
 .bars > div { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 3px; border-radius: 4px 4px 0 0; }
@@ -222,10 +226,11 @@ h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
 .sheet > * { flex: none; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; }
 .sheet-head h2 { font-size: 20px; line-height: 26px; font-weight: 700; letter-spacing: -0.01em; }
-.sheet label { display: flex; flex-direction: column; gap: 6px; font-weight: 500; min-width: 0; }
+.sheet label, .form label { display: flex; flex-direction: column; gap: 6px; font-weight: 500; min-width: 0; }
 .sheet label.sm { color: var(--mute); font-size: 13px; font-weight: 400; }
 .field { height: 40px; width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--sunk); padding: 0 12px; color: var(--ink); font-size: 14px; font-weight: 400; }
 textarea.field { height: 92px; padding: 10px 12px; line-height: 20px; resize: vertical; }
+textarea.field.tall { height: 200px; }
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; align-items: end; }
 .block { display: flex; flex-direction: column; gap: 10px; }
 .line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -238,6 +243,31 @@ textarea.field { height: 92px; padding: 10px 12px; line-height: 20px; resize: ve
 .actions .btn { height: 44px; padding: 0 18px; font-weight: 600; }
 .actions .pri { flex: 1; font-size: 15px; }
 .error { color: var(--del); overflow-wrap: anywhere; }
+
+/* utility */
+.form { padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 18px; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 14px 12px; align-items: end; }
+.form .line .btn, .card-head .btn { flex: none; }
+.line.wrap { flex-wrap: wrap; }
+.actions .ellipsis { min-width: 0; }
+.bar { height: 8px; border-radius: 4px; background: var(--pill); overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 4px; }
+.job { display: flex; flex-direction: column; gap: 14px; }
+.job .kpis { border: 1px solid var(--line); border-radius: 10px; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
+.job .kpis > div { padding: 10px 14px 12px; }
+.job .big { font-size: 18px; line-height: 26px; }
+.job .t { min-width: 0; }
+.job .t th:first-child { padding-left: 0; }
+.job .t th:last-child, .job .t td:last-child { padding-right: 0; }
+.job .t th, .job .t td { height: 34px; }
+.reader { display: flex; flex-direction: column; gap: 6px; }
+.drop { border: 1px dashed var(--line); border-radius: 12px; background: var(--sunk); padding: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.form label.btn { display: inline-flex; flex-direction: row; background: var(--panel); cursor: pointer; }
+.form label.btn:hover { background: var(--pill); }
+.form label.btn:focus-within { outline: 2px solid var(--acc); outline-offset: 1px; }
+.hidden { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.sample { margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--sunk); overflow: auto; }
+.record { border-top: 1px solid var(--line); padding: 10px 20px; overflow-wrap: anywhere; }
 
 @media (max-width: 899px) {
   .side { position: static; height: auto; flex-basis: 100%; border-right: 0; }

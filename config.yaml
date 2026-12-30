@@ -32,6 +32,7 @@ clusters:
     type: demo
     bootstrap_servers:
     schema_registry_url:
+    allow_publish: false
     security:
       protocol:
       sasl_mechanism:

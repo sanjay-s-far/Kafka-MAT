@@ -1,0 +1,216 @@
+{
+  "rate": 800.0,
+  "seconds": 60.0,
+  "produced": [
+    {
+      "topic": "final.check.out.status",
+      "format": "text",
+      "sent": 48004,
+      "stored": 48004,
+      "failed": 0,
+      "seconds": 60.002,
+      "messagesPerSecond": 800,
+      "bytes": 2048172,
+      "averageBytes": 42.7,
+      "megabytesPerSecond": 0.03,
+      "storeDelayMs": {
+        "p50": 10.7,
+        "p95": 21.2,
+        "p99": 23.0,
+        "max": 505.7
+      }
+    },
+    {
+      "topic": "Order.processing",
+      "format": "json",
+      "sent": 48000,
+      "stored": 48000,
+      "failed": 0,
+      "seconds": 60.002,
+      "messagesPerSecond": 800,
+      "bytes": 3882450,
+      "averageBytes": 80.9,
+      "megabytesPerSecond": 0.06,
+      "storeDelayMs": {
+        "p50": 14.4,
+        "p95": 21.9,
+        "p99": 23.9,
+        "max": 504.8
+      }
+    },
+    {
+      "topic": "user.loyalty",
+      "format": "avro",
+      "sent": 48003,
+      "stored": 48003,
+      "failed": 0,
+      "seconds": 60.002,
+      "messagesPerSecond": 800,
+      "bytes": 1220139,
+      "averageBytes": 25.4,
+      "megabytesPerSecond": 0.02,
+      "storeDelayMs": {
+        "p50": 13.7,
+        "p95": 21.7,
+        "p99": 22.5,
+        "max": 48.1
+      }
+    },
+    {
+      "topic": "user.metadata",
+      "format": "protobuf",
+      "sent": 48003,
+      "stored": 48003,
+      "failed": 0,
+      "seconds": 60.004,
+      "messagesPerSecond": 800,
+      "bytes": 1577879,
+      "averageBytes": 32.9,
+      "megabytesPerSecond": 0.03,
+      "storeDelayMs": {
+        "p50": 13.7,
+        "p95": 21.7,
+        "p99": 22.5,
+        "max": 49.5
+      }
+    },
+    {
+      "topic": "payment.floating.information",
+      "format": "jsonschema",
+      "sent": 48004,
+      "stored": 48004,
+      "failed": 0,
+      "seconds": 60.007,
+      "messagesPerSecond": 800,
+      "bytes": 4465276,
+      "averageBytes": 93.0,
+      "megabytesPerSecond": 0.07,
+      "storeDelayMs": {
+        "p50": 14.3,
+        "p95": 21.9,
+        "p99": 22.7,
+        "max": 49.9
+      }
+    }
+  ],
+  "consumed": [
+    {
+      "topic": "Order.processing",
+      "group": "order-processing-service",
+      "consumers": 5,
+      "read": 47973,
+      "different": 47973,
+      "highest": 347982,
+      "repeated": 0,
+      "seconds": 59.492,
+      "messagesPerSecond": 806,
+      "perConsumer": [
+        9478,
+        9663,
+        9823,
+        9381,
+        9628
+      ],
+      "endToEndMs": {
+        "p50": 14.9,
+        "p95": 22.5,
+        "p99": 24.4,
+        "max": 506.0
+      }
+    },
+    {
+      "topic": "user.metadata",
+      "group": "user-metadata-service",
+      "consumers": 4,
+      "read": 47959,
+      "different": 47959,
+      "highest": 197964,
+      "repeated": 0,
+      "seconds": 59.92,
+      "messagesPerSecond": 800,
+      "perConsumer": [
+        11987,
+        11987,
+        11992,
+        11993
+      ],
+      "endToEndMs": {
+        "p50": 14.2,
+        "p95": 22.3,
+        "p99": 23.2,
+        "max": 51.7
+      }
+    },
+    {
+      "topic": "user.loyalty",
+      "group": "user-loyalty-service",
+      "consumers": 4,
+      "read": 4759,
+      "different": 4759,
+      "highest": 104765,
+      "repeated": 0,
+      "seconds": 59.91,
+      "messagesPerSecond": 79,
+      "perConsumer": [
+        1189,
+        1190,
+        1190,
+        1190
+      ],
+      "endToEndMs": {
+        "p50": 27019.8,
+        "p95": 51342.7,
+        "p99": 53519.0,
+        "max": 54035.1
+      }
+    },
+    {
+      "topic": "payment.floating.information",
+      "group": "payment-information-service",
+      "consumers": 5,
+      "read": 47982,
+      "different": 47982,
+      "highest": 297995,
+      "repeated": 0,
+      "seconds": 59.939,
+      "messagesPerSecond": 801,
+      "perConsumer": [
+        9443,
+        9617,
+        9583,
+        9641,
+        9698
+      ],
+      "endToEndMs": {
+        "p50": 15.0,
+        "p95": 22.6,
+        "p99": 23.4,
+        "max": 61.0
+      }
+    },
+    {
+      "topic": "final.check.out.status",
+      "group": "checkout-status-service",
+      "consumers": 5,
+      "read": 47987,
+      "different": 47987,
+      "highest": 248002,
+      "repeated": 0,
+      "seconds": 59.622,
+      "messagesPerSecond": 805,
+      "perConsumer": [
+        10818,
+        9856,
+        9144,
+        9228,
+        8941
+      ],
+      "endToEndMs": {
+        "p50": 11.3,
+        "p95": 21.9,
+        "p99": 23.4,
+        "max": 506.6
+      }
+    }
+  ]
+}

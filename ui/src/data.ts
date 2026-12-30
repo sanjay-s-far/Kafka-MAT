@@ -1,4 +1,4 @@
-import type { Group, Schedule, Snapshot, Topic } from './api'
+import type { Group, Point, Schedule, Snapshot, Topic } from './api'
 
 /** Lag past this many messages is marked as behind. Alerts use their own thresholds. */
 export const BEHIND = 1000
@@ -38,6 +38,10 @@ export const readers = (snap: Snapshot, topic: string) => snap.groups.filter((g)
 /** The topic a group is furthest behind on. */
 export const mainTopic = (g: Group) =>
   [...g.topics].sort((a, b) => sum(b.partitions.map((p) => p.lag)) - sum(a.partitions.map((p) => p.lag)))[0]
+
+/** Running totals, as the server stores them under topic.count and group.count. */
+export const written = (snap: Snapshot, topic: string): Point => [snap.ts, sum(snap.topics.find((t) => t.name === topic)?.partitions.map((p) => p.end) ?? [])]
+export const consumed = (snap: Snapshot, g: Group): Point => [snap.ts, sum(g.topics.flatMap((t) => t.partitions.map((p) => p.committed)))]
 
 export function brokerHealth(snap: Snapshot, id: number) {
   const parts = snap.topics.flatMap((t) => t.partitions)

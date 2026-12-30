@@ -1,0 +1,50 @@
+{
+  "rate": 500.0,
+  "seconds": 50.0,
+  "produced": [
+    {
+      "topic": "Order.processing",
+      "format": "json",
+      "sent": 25003,
+      "stored": 25003,
+      "failed": 0,
+      "seconds": 50.002,
+      "messagesPerSecond": 500,
+      "bytes": 2021912,
+      "averageBytes": 80.9,
+      "megabytesPerSecond": 0.04,
+      "storeDelayMs": {
+        "p50": 17.1,
+        "p95": 24.4,
+        "p99": 45.0,
+        "max": 508.1
+      }
+    }
+  ],
+  "consumed": [
+    {
+      "topic": "Order.processing",
+      "group": "order-processing-service",
+      "consumers": 5,
+      "read": 25003,
+      "different": 25003,
+      "highest": 373003,
+      "repeated": 0,
+      "seconds": 49.498,
+      "messagesPerSecond": 505,
+      "perConsumer": [
+        4961,
+        4985,
+        5043,
+        4922,
+        5092
+      ],
+      "endToEndMs": {
+        "p50": 17.7,
+        "p95": 25.0,
+        "p99": 45.4,
+        "max": 508.3
+      }
+    }
+  ]
+}
