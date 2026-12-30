@@ -47,7 +47,7 @@ pub struct Partition {
     pub end: i64,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Group {
     pub name: String,
@@ -56,6 +56,8 @@ pub struct Group {
     pub lag: i64,
     pub rate_out: f64,
     pub topics: Vec<GroupTopic>,
+    /// Running total of messages read. Filled in by the collector.
+    pub read_total: i64,
     pub consumers: Vec<Consumer>,
     /// `None` until the collector has observed it.
     pub rebalances: Option<u32>,

@@ -220,7 +220,7 @@ reach, such as `host.docker.internal` in Docker Desktop. The broker must adverti
 
 `allow_publish: true` turns on **Utility > Publisher** for every topic of that cluster except those that
 start with an underscore, which belong to Kafka or tools beside it, such as the Schema Registry's `_schemas`.
-It also allows **Mark them as read** in **Utility > Consumer**, which moves a consumer group past messages, so that its
+It also allows **Mark them as read** in **Utility > Consumer**, which moves a consumer group past downloaded messages, so that its
 application no longer receives them.
 Before you turn it on:
 

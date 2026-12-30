@@ -193,13 +193,21 @@ export function CountChart({ cluster, metric, secs, now, height = 150 }: {
       </div>
     )
 
-  // Totals are stored once a minute, so shorter stretches would be uneven.
+  // Totals are stored once a minute, so shorter stretches would show nothing new.
   const slots = Math.min(48, Math.floor(secs / 60))
   const width = secs / slots
   const begin = now[0] - secs
   const counts: number[] = Array(slots).fill(0)
-  points.forEach((p, i) => {
-    if (i) counts[Math.min(slots - 1, Math.max(0, Math.floor((p[0] - begin) / width)))] += Math.max(0, p[1] - points[i - 1][1])
+  let all = 0
+  points.slice(1).forEach(([end, total], i) => {
+    const [start, before] = points[i]
+    const more = Math.max(0, total - before)
+    all += more
+    // Shared by the bars it spans, since measurements and bars do not begin at the same time.
+    for (let s = Math.max(0, Math.floor((start - begin) / width)); s < slots && begin + s * width < end; s++) {
+      const inside = Math.min(end, begin + (s + 1) * width) - Math.max(start, begin + s * width)
+      counts[s] += (more * Math.max(0, inside)) / (end - start)
+    }
   })
   const hi = nice(Math.max(1, ...counts) * 1.1)
   const at = hover !== null && hover < slots ? hover : null
@@ -208,11 +216,11 @@ export function CountChart({ cluster, metric, secs, now, height = 150 }: {
   return (
     <>
       <div className="chart-keys num">
-        <span><i style={{ background: 'var(--acc)' }} />In this period <b>{n0(sum(counts))}</b></span>
+        <span><i style={{ background: 'var(--acc)' }} />In this period <b>{n0(all)}</b></span>
         <span>{at === null ? `Each bar is ${span}` : <>{clock(begin + at * width, secs)} to {clock(begin + (at + 1) * width, secs)} <b>{n0(counts[at])}</b></>}</span>
       </div>
       <div className="chart-box">
-        <div className="plot counts" style={{ height }} role="img" aria-label={`${n0(sum(counts))} messages in this period`} onPointerLeave={() => setHover(null)}>
+        <div className="plot counts" style={{ height }} role="img" aria-label={`${n0(all)} messages in this period`} onPointerLeave={() => setHover(null)}>
           {counts.map((c, i) => (
             <div key={i} onPointerEnter={() => setHover(i)}>
               <i style={{ height: c ? `max(2px, ${(c / hi) * 100}%)` : 0, opacity: at === null || at === i ? 1 : 0.5 }} />

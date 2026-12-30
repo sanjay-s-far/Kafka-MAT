@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{header, StatusCode, Uri};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -292,7 +292,14 @@ fn started(job: Option<Arc<Job>>, what: &str) -> Res<Value> {
     }
 }
 
-async fn publish_bulk(State(app): S, Path(id): Path<String>, Query(q): Query<BulkQuery>, body: Bytes) -> Res<Value> {
+/// Pages of other sites can send plain text here without asking, but not this type. The other routes need JSON, which
+/// protects them the same way.
+const BULK_TYPE: &str = "application/octet-stream";
+
+async fn publish_bulk(State(app): S, Path(id): Path<String>, Query(q): Query<BulkQuery>, headers: HeaderMap, body: Bytes) -> Res<Value> {
+    if headers.get(header::CONTENT_TYPE).is_none_or(|t| t != BULK_TYPE) {
+        return Err(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE, format!("Send the messages with the content type {BULK_TYPE}")));
+    }
     let c = cluster(&app, &id)?;
     may_publish(&c, &q.topic)?;
     let schema = schema(&c, q.format, q.subject).await?;
@@ -310,7 +317,7 @@ struct Export {
     #[serde(flatten)]
     read: ReadQuery,
     format: FileFormat,
-    /// Move the group past these messages once the file was downloaded.
+    /// Move the group past these messages once the page has the file.
     #[serde(default)]
     advance: bool,
 }
@@ -336,44 +343,35 @@ async fn job_view(State(app): S, Path(id): Path<String>) -> Res<Value> {
     Ok(Json(job(&app, &id)?.view()))
 }
 
-/// Reports the download as complete once the last byte was handed over. An aborted one keeps the file for another try.
-struct Download {
-    file: tokio::fs::File,
-    left: u64,
-    job: Arc<Job>,
-}
-
-impl Drop for Download {
-    fn drop(&mut self) {
-        if self.left == 0 {
-            let job = self.job.clone();
-            tokio::task::spawn_blocking(move || job.delivered());
-        }
-    }
+/// The page has the whole file, so it is deleted here, and the group moves if that was asked for.
+async fn job_saved(State(app): S, Path(id): Path<String>) -> Res<Value> {
+    let job = job(&app, &id)?;
+    let done = job.clone();
+    tokio::task::spawn_blocking(move || done.saved()).await?;
+    Ok(Json(job.view()))
 }
 
 async fn job_file(State(app): S, Path(id): Path<String>) -> Result<Response, ApiError> {
     let job = job(&app, &id)?;
-    let gone = || ApiError(StatusCode::GONE, "This file is not on the server. It is deleted after the download".into());
+    let gone = || ApiError(StatusCode::GONE, "This file is not on the server. It is deleted after the download, or when it is old".into());
     let path = job.file().ok_or_else(gone)?;
     let file = tokio::fs::File::open(&path).await.map_err(|_| gone())?;
-    let left = file.metadata().await?.len();
+    let size = file.metadata().await?.len();
     let name = format!("{}.zip", job.view()["name"].as_str().unwrap_or("messages").replace(|c: char| !c.is_ascii_alphanumeric() && !"._-".contains(c), "_"));
-    let body = futures_util::stream::unfold(Download { file, left, job }, |mut d| async move {
+    let body = futures_util::stream::unfold(file, |mut file| async move {
         let mut chunk = vec![0; 64 << 10];
-        match d.file.read(&mut chunk).await {
+        match file.read(&mut chunk).await {
             Ok(0) => None,
             Ok(n) => {
                 chunk.truncate(n);
-                d.left = d.left.saturating_sub(n as u64);
-                Some((Ok(Bytes::from(chunk)), d))
+                Some((Ok(Bytes::from(chunk)), file))
             }
-            Err(e) => Some((Err(e), d)),
+            Err(e) => Some((Err(e), file)),
         }
     });
     let headers = [
         (header::CONTENT_TYPE, "application/zip".to_string()),
-        (header::CONTENT_LENGTH, left.to_string()),
+        (header::CONTENT_LENGTH, size.to_string()),
         (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
         (header::CACHE_CONTROL, "no-store".to_string()),
     ];
@@ -615,6 +613,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/clusters/{id}/groups/{group}/advance", post(advance))
         .route("/api/jobs/{id}", get(job_view))
         .route("/api/jobs/{id}/file", get(job_file))
+        .route("/api/jobs/{id}/saved", post(job_saved))
         .route("/api/clusters/{id}/schemas", get(subjects))
         .route("/api/clusters/{id}/schemas/{subject}", get(versions))
         .route("/api/alerts", get(rules).post(add_rule))

@@ -95,6 +95,16 @@ impl ProducerContext for Sending {
 
 type Client = BaseConsumer<Ctx>;
 
+/// How long reading goes on without a message after the connection had trouble.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Trouble the client gets over by itself, by connecting again or asking another broker.
+fn temporary(e: &KafkaError) -> bool {
+    use RDKafkaErrorCode::{AllBrokersDown, BrokerTransportFailure, LeaderNotAvailable, NotLeaderForPartition, OperationTimedOut, RequestTimedOut, Resolve};
+    let passing = [AllBrokersDown, BrokerTransportFailure, LeaderNotAvailable, NotLeaderForPartition, OperationTimedOut, RequestTimedOut, Resolve];
+    !matches!(e, KafkaError::MessageConsumptionFatal(_)) && e.rdkafka_error_code().is_some_and(|c| passing.contains(&c))
+}
+
 pub struct KafkaSource {
     base: ClientConfig,
     ctx: Ctx,
@@ -361,6 +371,7 @@ impl Source for KafkaSource {
                 members: g.members().len(),
                 lag: group_topics.iter().flat_map(|t| &t.partitions).map(|p| p.lag).sum(),
                 rate_out: 0.0,
+                read_total: 0,
                 topics: group_topics,
                 consumers: g
                     .members()
@@ -398,20 +409,28 @@ impl Source for KafkaSource {
             tpl.add_partition_offset(topic, p.id(), Offset::Offset(from))?;
         }
         c.assign(&tpl)?;
-        let mut out = Vec::new();
+        let mut found = Vec::new();
         let until = Instant::now() + Duration::from_secs(4);
-        while out.len() < expected.min(limit) && Instant::now() < until {
+        while found.len() < expected.min(limit) && Instant::now() < until {
             let Some(m) = c.poll(Duration::from_millis(200)) else { continue };
-            let m = m?;
-            let text = |b: &[u8]| self.content(b).text.chars().take(8192).collect();
-            out.push(Message {
+            let m = match m {
+                Err(e) if temporary(&e) => continue,
+                m => m?,
+            };
+            found.push(m.detach());
+        }
+        // Only now, because looking up a schema can take longer than the messages may.
+        let text = |b: &[u8]| self.content(b).text.chars().take(8192).collect();
+        let mut out: Vec<_> = found
+            .iter()
+            .map(|m| Message {
                 partition: m.partition(),
                 offset: m.offset(),
                 ts: m.timestamp().to_millis(),
                 key: m.key().map(text),
                 value: m.payload().map(text),
-            });
-        }
+            })
+            .collect();
         out.sort_by_key(|m| std::cmp::Reverse((m.ts, m.offset)));
         Ok(out)
     }
@@ -425,6 +444,8 @@ impl Source for KafkaSource {
         let mut spans = Self::spans(&c, req)?;
         let mut stopped = None;
         let mut bytes = 0;
+        // Since when there is trouble, and what it is. Ends with the next message.
+        let mut trouble: Option<(Instant, KafkaError)> = None;
         // One topic at a time, because the end-of-partition signal does not name its topic.
         for topic in &req.topics {
             let mut open: HashMap<i32, &mut Span> =
@@ -439,17 +460,27 @@ impl Source for KafkaSource {
             }
             c.assign(&tpl)?;
             while !open.is_empty() {
-                if Instant::now() > until {
+                let late = Instant::now() > until;
+                if let Some((_, e)) = trouble.take_if(|(since, _)| late || since.elapsed() > PATIENCE) {
+                    return Err(e).context("the connection to the cluster was lost");
+                }
+                if late {
                     return Ok(Some("time"));
                 }
                 let m = match c.poll(Duration::from_millis(200)) {
                     None => continue,
                     Some(Err(KafkaError::PartitionEOF(p))) => {
                         open.remove(&p);
+                        trouble = None;
+                        continue;
+                    }
+                    Some(Err(e)) if temporary(&e) => {
+                        trouble.get_or_insert((Instant::now(), e));
                         continue;
                     }
                     Some(m) => m?,
                 };
+                trouble = None;
                 let Some(s) = open.get_mut(&m.partition()) else { continue };
                 let mut done = m.offset() + 1 >= s.end;
                 // Can be past the end, when the messages before it were compacted away.
@@ -567,5 +598,17 @@ mod tests {
         assert_eq!(share(&[3, 3], 10), [3, 3]);
         assert_eq!(share(&[9, 9, 9], 2).iter().sum::<i64>(), 2);
         assert_eq!(share(&[], 10), [0i64; 0]);
+    }
+
+    #[test]
+    fn only_passing_trouble_is_waited_for() {
+        use RDKafkaErrorCode::*;
+        for code in [BrokerTransportFailure, AllBrokersDown, NotLeaderForPartition] {
+            assert!(temporary(&KafkaError::MessageConsumption(code)), "{code:?}");
+        }
+        for code in [Authentication, TopicAuthorizationFailed, UnknownTopicOrPartition] {
+            assert!(!temporary(&KafkaError::MessageConsumption(code)), "{code:?}");
+        }
+        assert!(!temporary(&KafkaError::MessageConsumptionFatal(BrokerTransportFailure)));
     }
 }

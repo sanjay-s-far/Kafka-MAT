@@ -1,6 +1,7 @@
 mod alerts;
 mod api;
 mod auth;
+mod avro;
 mod codec;
 mod collector;
 mod config;

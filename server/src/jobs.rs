@@ -1,5 +1,5 @@
 //! Work that outlasts a request: publishing many messages, and packing many into a zip file.
-//! Jobs live in memory. The page asks for their progress, and a zip file is deleted once it was downloaded.
+//! Jobs live in memory. The page asks for their progress, and says when it has a zip file, which is then deleted.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -21,6 +21,8 @@ use crate::ClusterState;
 pub const PER_FILE: u64 = 25_000;
 /// A zip file that nobody downloads is deleted after this long.
 const KEEP: Duration = Duration::from_secs(3600);
+/// Zip files waiting for their download may take this much disk together. The oldest go first, but never the newest.
+const KEPT_BYTES: u64 = 2 << 30;
 /// Finished jobs that are remembered.
 const REMEMBERED: usize = 20;
 const EXPORT: Bounds = Bounds { time: Duration::from_secs(600), bytes: 2 << 30 };
@@ -113,9 +115,10 @@ pub struct Job {
     began: Instant,
     pub progress: Arc<Progress>,
     state: Mutex<State>,
-    file: Mutex<Option<PathBuf>>,
+    /// The zip file and its size.
+    file: Mutex<Option<(PathBuf, u64)>>,
     downloaded: AtomicBool,
-    /// The group to move past the packed messages once they were downloaded.
+    /// The group to move past the packed messages once the browser has them.
     advance: Mutex<Option<Advance>>,
 }
 
@@ -171,34 +174,47 @@ impl Job {
     }
 
     pub fn file(&self) -> Option<PathBuf> {
-        self.file.lock().expect("file").clone()
+        self.file.lock().expect("file").as_ref().map(|f| f.0.clone())
     }
 
     fn remove_file(&self) {
-        if let Some(path) = self.file.lock().expect("file").take() {
+        if let Some((path, _)) = self.file.lock().expect("file").take() {
             if let Err(e) = fs::remove_file(&path) {
                 eprintln!("cannot delete {}: {e}", path.display());
             }
         }
     }
 
-    /// The whole file was sent. Blocks while the group is moved, if that was asked for.
-    pub fn delivered(&self) {
-        let advance = self.advance.lock().expect("advance").take();
-        if let Some(a) = &advance {
-            // Set before the file goes, so the page keeps asking until the group was moved.
-            self.state.lock().expect("job").details["advancing"] = json!(a.group);
-        }
+    /// The browser has the whole file. Only the browser can know that, because a proxy may take the file faster than it
+    /// passes it on. Blocks while the group is moved, if that was asked for. After a failure it can be called again.
+    pub fn saved(&self) {
+        let mut advance = self.advance.lock().expect("advance");
         self.remove_file();
-        let moved = advance.map(|a| (a.cluster.source.commit(&a.group, &a.next), a.group));
+        let moved = advance.as_ref().map(|a| (a.cluster.source.commit(&a.group, &a.next), json!(a.group)));
         let mut s = self.state.lock().expect("job");
-        if let Some((moved, group)) = moved {
-            match moved {
-                Ok(()) => s.details["advanced"] = json!(group),
-                Err(e) => s.details["advanceError"] = json!(format!("{e:#}")),
+        match moved {
+            Some((Ok(()), group)) => {
+                *advance = None;
+                s.details["advanced"] = group;
+                s.details["advanceError"] = Value::Null;
             }
+            Some((Err(e), _)) => s.details["advanceError"] = json!(format!("{e:#}")),
+            None => {}
         }
         self.downloaded.store(true, Relaxed);
+    }
+}
+
+/// Deletes the oldest zip files while they take more than `most` bytes together. The newest always stays.
+fn make_room(jobs: &Mutex<Vec<Arc<Job>>>, most: u64) {
+    let mut total = 0;
+    for job in jobs.lock().expect("jobs").iter().rev() {
+        let size = job.file.lock().expect("file").as_ref().map_or(0, |f| f.1);
+        if total > 0 && total + size > most {
+            job.remove_file();
+        } else {
+            total += size;
+        }
     }
 }
 
@@ -333,7 +349,7 @@ impl<W: Write + std::io::Seek> Packer<W> {
 }
 
 pub struct Jobs {
-    all: Mutex<Vec<Arc<Job>>>,
+    all: Arc<Mutex<Vec<Arc<Job>>>>,
     folder: PathBuf,
 }
 
@@ -342,7 +358,7 @@ impl Jobs {
     pub fn new(name: &str) -> Self {
         let folder = std::env::temp_dir().join(format!("kafka-mat-{}", name.replace(|c: char| !c.is_ascii_alphanumeric(), "-")));
         let _ = fs::remove_dir_all(&folder);
-        Self { all: Mutex::default(), folder }
+        Self { all: Arc::default(), folder }
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Job>> {
@@ -390,12 +406,13 @@ impl Jobs {
         Ok(Some(job))
     }
 
-    /// `advance` moves the group past the messages after the download, so its consumers will not receive them.
+    /// `advance` moves the group past the messages once the browser has them, so its consumers will not receive them.
     pub fn export(&self, c: Arc<ClusterState>, req: ReadRequest, name: String, format: FileFormat, advance: bool) -> Result<Option<Arc<Job>>> {
         fs::create_dir_all(&self.folder).with_context(|| format!("cannot create {}", self.folder.display()))?;
         let Some(job) = self.add("export", &c.config.id, name, req.limit as u64)? else { return Ok(None) };
         let path = self.folder.join(format!("{}.zip", job.id));
         let work = job.clone();
+        let all = self.all.clone();
         tokio::task::spawn_blocking(move || {
             let packed = pack(&c, &req, &work, &path, format);
             match packed {
@@ -405,10 +422,12 @@ impl Jobs {
                     work.finish(Ok(details));
                 }
                 Ok((details, next)) => {
-                    *work.file.lock().expect("file") = Some(path);
                     if let Some(group) = req.group.filter(|_| advance) {
                         *work.advance.lock().expect("advance") = Some(Advance { cluster: c, group, next });
                     }
+                    let size = details["bytes"].as_u64().unwrap_or(0);
+                    *work.file.lock().expect("file") = Some((path, size));
+                    make_room(&all, KEPT_BYTES);
                     work.finish(Ok(details));
                 }
                 Err(e) => {
@@ -509,5 +528,84 @@ mod tests {
         assert_eq!(list.len(), 3);
         let csv = &packed(1, FileFormat::Csv)[0].1;
         assert!(csv.contains(",\"say \"\"hi\"\", you\","), "{csv}");
+    }
+
+    /// A cluster with three messages, whose group can be moved unless it is `busy`.
+    #[derive(Default)]
+    struct Fake {
+        busy: AtomicBool,
+        moved: Mutex<Vec<(String, i32, i64)>>,
+    }
+
+    impl crate::source::Source for Arc<Fake> {
+        fn snapshot(&self) -> Result<crate::model::Snapshot> {
+            unreachable!()
+        }
+        fn messages(&self, _: &str, _: usize) -> Result<Vec<crate::model::Message>> {
+            unreachable!()
+        }
+        fn read(&self, _: &ReadRequest, _: &Bounds, each: &mut dyn FnMut(Record) -> Result<()>) -> Result<Option<&'static str>> {
+            (0..3).try_for_each(|i| each(record(i)))?;
+            Ok(None)
+        }
+        fn publish(&self, _: &str, _: Option<i32>, _: &Outgoing) -> Result<crate::model::Published> {
+            unreachable!()
+        }
+        fn commit(&self, _: &str, next: &[(String, i32, i64)]) -> Result<()> {
+            anyhow::ensure!(!self.busy.load(Relaxed), "consumers are running");
+            self.moved.lock().unwrap().extend_from_slice(next);
+            Ok(())
+        }
+    }
+
+    async fn exported(jobs: &Jobs, fake: &Arc<Fake>, advance: bool) -> Arc<Job> {
+        let c = Arc::new(ClusterState { config: Default::default(), source: Box::new(fake.clone()), google: None, registry: None, latest: Default::default(), error: Default::default() });
+        let req = ReadRequest { topics: vec!["t".into()], group: Some("g".into()), from: crate::model::Start::Committed, limit: 10 };
+        let job = jobs.export(c, req, "g".into(), FileFormat::Jsonl, advance).unwrap().unwrap();
+        while job.running() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        job
+    }
+
+    #[tokio::test]
+    async fn the_group_moves_only_when_the_browser_has_the_file() {
+        let (jobs, fake) = (Jobs::new("test-advance"), Arc::new(Fake::default()));
+        let job = exported(&jobs, &fake, true).await;
+        assert!(job.file().is_some_and(|f| f.exists()) && fake.moved.lock().unwrap().is_empty());
+        // A failure deletes the file, which the browser has, and the group can still be moved.
+        let path = job.file().unwrap();
+        fake.busy.store(true, Relaxed);
+        job.saved();
+        assert!(!path.exists() && job.view()["details"]["advanceError"] == "consumers are running");
+        fake.busy.store(false, Relaxed);
+        job.saved();
+        job.saved();
+        assert_eq!(*fake.moved.lock().unwrap(), [("t".to_string(), 0, 3)]);
+        assert_eq!(job.view()["details"]["advanced"], "g");
+        assert!(job.view()["details"]["advanceError"].is_null());
+
+        exported(&jobs, &fake, false).await.saved();
+        assert_eq!(fake.moved.lock().unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&jobs.folder);
+    }
+
+    #[tokio::test]
+    async fn old_zip_files_make_room() {
+        let (jobs, fake) = (Jobs::new("test-room"), Arc::new(Fake::default()));
+        let mut made = Vec::new();
+        for _ in 0..3 {
+            made.push(exported(&jobs, &fake, false).await);
+        }
+        let size = made[0].view()["details"]["bytes"].as_u64().unwrap();
+        let there = |made: &[Arc<Job>]| made.iter().map(|j| j.file().is_some_and(|f| f.exists())).collect::<Vec<_>>();
+        make_room(&jobs.all, size * 3);
+        assert_eq!(there(&made), [true, true, true]);
+        make_room(&jobs.all, size * 2);
+        assert_eq!(there(&made), [false, true, true]);
+        make_room(&jobs.all, 1);
+        assert_eq!(there(&made), [false, false, true]);
+        assert_eq!(fs::read_dir(&jobs.folder).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&jobs.folder);
     }
 }

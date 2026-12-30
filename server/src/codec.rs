@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context, Result};
 use apache_avro::reader::datum::GenericDatumReader;
@@ -17,10 +17,13 @@ use protox::file::{File, FileResolver, GoogleFileResolver};
 use serde::de::IgnoredAny;
 use serde_json::Value;
 
+use crate::avro;
 use crate::model::{Content, SchemaUsed};
 use crate::source::gcp::{is_google_api, Google};
 
 const MAGIC: u8 = 0;
+/// How long messages are shown undecoded after the registry could not be asked, before it is asked again.
+const PAUSE: Duration = Duration::from_secs(30);
 
 pub enum Kind {
     Avro(Box<apache_avro::Schema>),
@@ -123,7 +126,7 @@ impl Schema {
         match &self.kind {
             Kind::Avro(schema) => {
                 let value: Value = serde_json::from_slice(json).context("not valid JSON")?;
-                let value = apache_avro::types::Value::try_from(value)?.resolve(schema).context("does not match the schema")?;
+                let value = avro::from_json(&value, schema).context("does not match the schema")?;
                 GenericDatumWriter::builder(schema).build()?.write_value(&mut out, value)?;
             }
             Kind::Protobuf(file) => {
@@ -176,18 +179,20 @@ pub struct Registry {
     google: Option<Arc<Google>>,
     /// `None` marks a number the registry does not know, so it is asked only once.
     known: Mutex<HashMap<u32, Option<Arc<Schema>>>>,
+    /// Set after a failure. Otherwise every message would wait for a registry that does not answer.
+    paused: Mutex<Option<Instant>>,
 }
 
 impl Registry {
     pub fn new(url: &str, google: Option<Arc<Google>>) -> Self {
-        Self { url: url.into(), google, known: Mutex::default() }
+        Self { url: url.into(), google, known: Mutex::default(), paused: Mutex::default() }
     }
 
     /// `None` when the registry answers that there is no such thing.
     fn get(&self, path: &[&str]) -> Result<Option<Value>> {
         let mut url = reqwest::Url::parse(&self.url)?;
         url.path_segments_mut().ok().context("invalid schema registry URL")?.pop_if_empty().extend(path);
-        let http = reqwest::blocking::Client::builder().timeout(Duration::from_secs(8)).build()?;
+        let http = reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(8)).build()?;
         let mut request = http.get(url.clone());
         if let Some(google) = self.google.as_ref().filter(|_| is_google_api(&url)) {
             request = request.bearer_auth(google.token()?.access);
@@ -212,16 +217,26 @@ impl Registry {
         Self::parse(id, &found)
     }
 
-    /// The schema a message names. An unreachable registry is not remembered, so the next message asks again.
+    /// The schema a message names. No lock is held while the registry is asked, so nobody else waits for it.
     fn numbered(&self, id: u32) -> Option<Arc<Schema>> {
-        let mut known = self.known.lock().expect("known schemas");
-        if let Some(found) = known.get(&id) {
+        if let Some(found) = self.known.lock().expect("known schemas").get(&id) {
             return found.clone();
         }
-        let found = self.get(&["schemas", "ids", &id.to_string()]).ok()?;
-        let schema = found.and_then(|f| Self::parse(id, &f).ok());
-        known.insert(id, schema.clone());
-        schema
+        if self.paused.lock().expect("pause").is_some_and(|until| Instant::now() < until) {
+            return None;
+        }
+        match self.get(&["schemas", "ids", &id.to_string()]) {
+            Ok(found) => {
+                let schema = found.and_then(|f| Self::parse(id, &f).ok());
+                self.known.lock().expect("known schemas").insert(id, schema.clone());
+                schema
+            }
+            Err(e) => {
+                eprintln!("Messages are shown undecoded for {} seconds: {e:#}", PAUSE.as_secs());
+                *self.paused.lock().expect("pause") = Some(Instant::now() + PAUSE);
+                None
+            }
+        }
     }
 
     /// The message as JSON, when it was written with a schema of this registry.
@@ -303,5 +318,48 @@ mod tests {
             varint(&mut b, n);
             assert_eq!(take_varint(&mut &b[..]), Some(n));
         }
+    }
+
+    /// Answers every request with `answer` after `wait`, and counts them.
+    fn server(answer: &'static str, wait: Duration) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for mut c in socket.incoming().flatten() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::sleep(wait);
+                let _ = c.read(&mut [0; 4096]);
+                let _ = write!(c, "HTTP/1.1 {answer}");
+            }
+        });
+        (url, asked)
+    }
+
+    #[test]
+    fn a_failing_registry_is_asked_once_and_blocks_nobody() {
+        let (url, asked) = server("503 Down\r\ncontent-length: 0\r\nconnection: close\r\n\r\n", Duration::from_millis(500));
+        let r = Registry::new(&url, None);
+        r.known.lock().unwrap().insert(1, Some(Arc::new(Schema::parse(1, Some("JSON"), JSON).unwrap())));
+        std::thread::scope(|s| {
+            let slow = s.spawn(|| content(Some(&r), &[0, 0, 0, 0, 9, 1]));
+            std::thread::sleep(Duration::from_millis(150));
+            let began = Instant::now();
+            assert_eq!(content(Some(&r), b"\0\0\0\0\x01{\"id\":1}").text, "{\"id\":1}");
+            assert!(began.elapsed() < Duration::from_millis(200), "waited for someone else's request");
+            assert!(slow.join().unwrap().schema.is_none());
+        });
+        let began = Instant::now();
+        for id in 0..1000u32 {
+            assert!(content(Some(&r), &[&[0][..], &(id + 10).to_be_bytes(), b"{}"].concat()).schema.is_none());
+        }
+        assert!(began.elapsed() < Duration::from_millis(200));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // The failure is forgotten after the pause.
+        *r.paused.lock().unwrap() = Some(Instant::now());
+        r.numbered(9);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

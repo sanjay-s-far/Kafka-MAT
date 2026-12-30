@@ -58,11 +58,15 @@ export function lines(items: Item[], format: Format): string[] {
   ]
 }
 
-export function save(items: Item[], format: Format, name: string) {
-  const url = URL.createObjectURL(new Blob(lines(items, format), { type: TYPES[format] }))
+export const save = (items: Item[], format: Format, name: string) =>
+  hand(new Blob(lines(items, format), { type: TYPES[format] }), `${name}-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '')}.${format}`)
+
+/** Gives a file to the browser to save. */
+export function hand(file: Blob, name: string) {
+  const url = URL.createObjectURL(file)
   const a = document.createElement('a')
   a.href = url
-  a.download = `${name.replace(/[^\w.-]+/g, '_')}-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '')}.${format}`
+  a.download = name.replace(/[^\w.-]+/g, '_')
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }

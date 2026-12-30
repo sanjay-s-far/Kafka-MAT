@@ -87,7 +87,9 @@ The newest 500 events are kept. Events stay after their rule is deleted.
 ## Storage requirements
 
 Each collection, every 10 seconds, writes one row for each of these: 5 to 7 cluster totals, each topic, and two for
-each consumer group. Once a minute it adds one message count for each topic and each group. A row with its indexes takes about 210 bytes.
+each consumer group. Once a minute it adds one message count for each topic and each group, and a second one
+for a group whose positions differ from what it has read (`group.ahead`), so that counting goes on after a restart. A row
+with its indexes takes about 210 bytes.
 
 `rows in 30 days = (7 + topics + 2 × groups) × 259,200 + (topics + groups) × 43,200`
 

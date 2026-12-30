@@ -101,7 +101,8 @@ except plain text, **Field to use as key** takes the key from a field of each me
 
 ![An upload refused with the three wrong lines named](images/testing/upload-mistakes.jpg)
 
-For Avro and Protobuf, the file holds JSON lines too. Kafka MAT converts them.
+For Avro and Protobuf, the file holds JSON lines too. Kafka MAT converts them. A field the schema does not have, a missing
+field without a default and a value the schema does not allow are all wrong lines.
 
 ## Know that everything arrived
 
@@ -159,8 +160,11 @@ partition, so you can prove that nothing is missing. This checks it for you, and
 python3 testing/check_zip.py ~/Downloads/Order.processing.zip
 ```
 
-**The file is deleted from the server as soon as the download is complete.** The page confirms it. If nobody downloads
-it, it is deleted after about an hour.
+**The file is deleted from the server as soon as your browser has all of it.** The page confirms it, and **Save again**
+stores another copy until you leave the page. A download that breaks off can be repeated. If nobody downloads a file, it is
+deleted after about an hour, or earlier when newer files need the space.
+
+You can leave the page while the file is made. It is still there when you come back in the same browser tab.
 
 ![The page after the download, saying that the file was deleted](images/testing/consume-keep.jpg)
 
@@ -175,7 +179,8 @@ past it. When you read **Not read by the group yet**, you decide with **Afterwar
 | **Keep them for the group** (default) | Does not move | Still receives every message |
 | **Mark them as read** | Moves past what you downloaded | Never receives those messages. Other groups still do |
 
-With **Mark them as read**, the position moves only after your download is complete, so a failed download loses nothing.
+With **Mark them as read**, the position moves only when you download the messages and your browser has all of them, so a
+failed download loses nothing. Reading alone moves nothing: up to 25,000 messages, select **Download and mark as read**.
 
 ![50,000 messages downloaded and marked as read](images/testing/consume-mark.jpg)
 
@@ -194,8 +199,11 @@ running, the page says so and does nothing:
 | Messages in one zip file | 500,000 messages, 2 GB or 10 minutes of reading |
 | Messages read on the page | 25,000 messages, 64 MB or 30 seconds |
 | At the same time | One bulk publish and one zip file for the whole installation |
+| Zip files waiting for their download | 2 GB together. The oldest are deleted first, but never the newest |
 
 - Topics that start with an underscore belong to Kafka and cannot be published to.
 - Schemas that refer to other schemas are not supported yet. Such messages are shown as they are.
+- To publish an Avro `decimal`, write it as text: `"amount": "12.34"`. It may have up to 38 digits.
 - Avro `bytes` and `decimal` fields are shown as lists of numbers.
+- When the Schema Registry does not answer, messages are shown undecoded, and it is asked again after 30 seconds.
 - Protobuf 64-bit numbers are shown in quotes, as `"9000001"`, which is Protobuf's own rule for JSON.

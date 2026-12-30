@@ -41,7 +41,7 @@ export const mainTopic = (g: Group) =>
 
 /** Running totals, as the server stores them under topic.count and group.count. */
 export const written = (snap: Snapshot, topic: string): Point => [snap.ts, sum(snap.topics.find((t) => t.name === topic)?.partitions.map((p) => p.end) ?? [])]
-export const consumed = (snap: Snapshot, g: Group): Point => [snap.ts, sum(g.topics.flatMap((t) => t.partitions.map((p) => p.committed)))]
+export const consumed = (snap: Snapshot, g: Group): Point => [snap.ts, g.readTotal]
 
 export function brokerHealth(snap: Snapshot, id: number) {
   const parts = snap.topics.flatMap((t) => t.partitions)

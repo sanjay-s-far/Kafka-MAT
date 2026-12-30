@@ -140,7 +140,7 @@ How to do this yourself, with a picture of each step: [Publish and consume messa
 | The group's own consumers afterwards | Received exactly the remaining 40,000 |
 | Marked as read while consumers run | Refused by the page and by the server, with the reason |
 | 473,009, a whole topic | 19 files, made in 2.8 s |
-| The file on the server | Deleted after each download. Asking again answers that it is gone |
+| The file on the server | Deleted after each complete download. Asking again answers that it is gone |
 
 Every zip was opened with a separate script. No message was missing or there twice, and each file and partition matched the
 manifest. JSON Lines, JSON and CSV were all covered.
@@ -186,6 +186,21 @@ read, lag per partition and traffic. While messages flowed at 300 a second, it s
 | Firing alerts could be hidden below quiet ones on the overview | Firing alerts come first |
 | The page did not confirm that messages were marked as read | It waits for the group to move, then confirms |
 | An export that found nothing left an empty file on the server | Deleted at once |
+
+A code review after these tests found more, corrected on 30 December 2026:
+
+| Problem | Now |
+|---|---|
+| Without sign-in, another website could publish through a visitor's browser | Refused |
+| *Mark them as read* moved the group before the messages were saved | Moves only when the browser has the file |
+| Avro: decimals written as text became other amounts, misspelled fields were dropped, wrong enum values became the default | Decimals are converted, and the others are refused with the line and the reason |
+| One failed progress request made the page forget a running job | It tries again, and finds the job after leaving the page |
+| A Schema Registry that does not answer stalled reading | Messages are shown undecoded, and it is asked again after 30 seconds |
+| A short loss of a broker ended an export | It goes on with the other brokers |
+| Zip files that nobody downloads could fill the disk | At most 2 GB wait for their download |
+| *Messages read* jumped when a group began with another partition | Only messages really read are counted |
+| Bars of message counts were uneven at a steady rate | Even |
+| A corrected file could not be chosen again | It can |
 
 ## Not covered
 

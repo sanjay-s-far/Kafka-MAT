@@ -37,7 +37,7 @@ pub struct Database {
     pub ssl_root_certificate: Option<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ClusterConfig {
     pub id: String,
     pub name: String,

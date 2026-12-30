@@ -139,6 +139,7 @@ impl Source for DemoSource {
                     members: *members,
                     lag: partitions.iter().map(|p| p.lag).sum(),
                     rate_out: 0.0,
+                    read_total: 0,
                     topics: vec![GroupTopic { topic: topic.to_string(), partitions }],
                 }
             })

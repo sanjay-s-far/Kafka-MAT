@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { api, href, useJob, usePoll, type Cluster, type Job, type Snapshot } from '../api'
+import { api, href, useJob, usePoll, zipOf, type Cluster, type Job, type Snapshot } from '../api'
 import type { PageProps } from '../App'
 import { n0, plural, readers, size, sum } from '../data'
 import { Bar, Head, Kpis, Segments } from '../parts'
 import { Select } from '../Select'
-import { FORMATS, save, when, type Content, type Format, type Item } from '../dump'
+import { FORMATS, hand, save, when, type Content, type Format, type Item } from '../dump'
 
 /** An arrow out of a tray to send, and into it to receive. */
 export const UTILITIES: [string, string, string][] = [
@@ -51,7 +51,9 @@ export function Publisher({ cluster, snap }: PageProps) {
   const [group, setGroup] = useState('')
   const [topic, setTopic] = useState('')
   const [partition, setPartition] = useState(-1)
-  const [many, setMany] = useState<Many>('one')
+  const bulk = useJob(`kmat.publish.${cluster.id}`)
+  // Back on the page while many are being published, or afterwards: show how that went.
+  const [many, setMany] = useState<Many>(bulk.running ? 'file' : 'one')
   const [encoding, setEncoding] = useState<Encoding>('text')
   const [subject, setSubject] = useState('')
   const [key, setKey] = useState('')
@@ -63,7 +65,6 @@ export function Publisher({ cluster, snap }: PageProps) {
   const [sent, setSent] = useState<Sent[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const bulk = useJob()
   const registry = cluster.schemaRegistry && cluster.kind !== 'demo'
   const subjects = usePoll<string[]>(registry ? at(cluster, '/schemas') : null, 60)
 
@@ -104,7 +105,7 @@ export function Publisher({ cluster, snap }: PageProps) {
     setBusy(false)
   }
 
-  const running = bulk.job?.status === 'running'
+  const running = bulk.running
   const label = running ? 'Publishing' : busy ? 'Sending' : `Publish${many === 'one' || !count ? '' : ` ${plural(count, 'message')}`}${topic ? ` to ${topic}` : ''}`
 
   return (
@@ -117,6 +118,7 @@ export function Publisher({ cluster, snap }: PageProps) {
           onChange={(m) => {
             setMany(m)
             setError('')
+            if (m === 'one' && !bulk.running) bulk.follow()
           }}
         />
       </Head>
@@ -230,6 +232,8 @@ export function Publisher({ cluster, snap }: PageProps) {
                     accept=".txt,.json,.jsonl,.ndjson,.csv,.log,text/*,application/json"
                     onChange={(e) => {
                       const file = e.target.files?.[0]
+                      // Otherwise choosing the same file again, once it was corrected, would do nothing.
+                      e.target.value = ''
                       setError('')
                       if (file) inspect(file).then(setPicked, () => setError('This file cannot be read'))
                     }}
@@ -380,7 +384,9 @@ function Delivery({ job, snap }: { job: Job; snap: Snapshot }) {
 }
 
 type From = 'committed' | 'latest' | 'beginning' | 'time'
-type Loaded = { messages: Item[]; stopped: 'limit' | 'size' | 'time' | null; name: string }
+type Next = { topic: string; partition: number; offset: number }
+/** `unmarked` is where the group continues once the file is saved. */
+type Loaded = { messages: Item[]; stopped: 'limit' | 'size' | 'time' | null; name: string; unmarked?: { group: string; next: Next[] } }
 
 const STOPPED = {
   limit: 'There are more messages after these. Raise the limit to get them.',
@@ -409,7 +415,7 @@ export function Consumer({ cluster, snap }: PageProps) {
   const [moved, setMoved] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const zip = useJob()
+  const zip = useJob(`kmat.export.${cluster.id}`)
   const ready = by === 'topic' ? !!topic : !!group
   const large = limit > ON_PAGE
   const unread = by === 'group' && from === 'committed'
@@ -433,20 +439,36 @@ export function Consumer({ cluster, snap }: PageProps) {
       if (large) zip.follow(await api<Job>(at(cluster, '/export'), { method: 'POST', body: { ...what, format, advance } }))
       else {
         const q = new URLSearchParams(Object.entries(what).map(([k, v]) => [k, String(v)]))
-        const got = await api<Omit<Loaded, 'name'>>(at(cluster, `/read?${q}`))
-        setLoaded({ ...got, name: [group, topic].filter(Boolean).join('-') })
+        const got = await api<Pick<Loaded, 'messages' | 'stopped'>>(at(cluster, `/read?${q}`))
+        const shown: Loaded = { ...got, name: [group, topic].filter(Boolean).join('-') }
         if (advance && got.messages.length) {
-          const next = new Map<string, { topic: string; partition: number; offset: number }>()
+          const next = new Map<string, Next>()
           for (const m of got.messages) {
             const k = `${m.topic}/${m.partition}`
             next.set(k, { topic: m.topic, partition: m.partition, offset: Math.max(next.get(k)?.offset ?? 0, m.offset + 1) })
           }
-          await api(at(cluster, `/groups/${encodeURIComponent(group)}/advance`), { method: 'POST', body: [...next.values()] })
-          setMoved(`Marked as read for ${group}.`)
+          shown.unmarked = { group, next: [...next.values()] }
         }
+        setLoaded(shown)
       }
     } catch (e) {
       setError((e as Error).message)
+    }
+    setBusy(false)
+  }
+
+  const download = async (l: Loaded) => {
+    save(l.messages, format, l.name)
+    if (!l.unmarked) return
+    const { group, next } = l.unmarked
+    setBusy(true)
+    setError('')
+    try {
+      await api(at(cluster, `/groups/${encodeURIComponent(group)}/advance`), { method: 'POST', body: next })
+      setMoved(`Marked as read for ${group}.`)
+      setLoaded({ ...l, unmarked: undefined })
+    } catch (e) {
+      setError(`Not marked as read: ${(e as Error).message}`)
     }
     setBusy(false)
   }
@@ -457,7 +479,7 @@ export function Consumer({ cluster, snap }: PageProps) {
     { value: 'beginning', label: 'Oldest messages' },
     { value: 'time', label: 'Since a time' },
   ]
-  const packing = zip.job?.status === 'running'
+  const packing = zip.running
 
   return (
     <>
@@ -536,7 +558,7 @@ export function Consumer({ cluster, snap }: PageProps) {
         <div className="line">
           <span className="mute small">
             {advance
-              ? `${group || 'The group'} will not receive these messages any more. They stay on the topic for other groups. The group's consumers must be stopped${running ? `, and ${running} are running now` : ''}.`
+              ? `${group || 'The group'} will not receive these messages any more once you download them. They stay on the topic for other groups. The group's consumers must be stopped${running ? `, and ${running} are running now` : ''}.`
               : 'The messages stay on the topic, and no group moves, so your applications still get every one of them.'}
             {large && ' More than 25,000 messages come as a zip file, with 25,000 in each file inside.'}
           </span>
@@ -545,19 +567,19 @@ export function Consumer({ cluster, snap }: PageProps) {
         {(error || zip.error) && <p className="error" role="alert">{error || zip.error}</p>}
       </form>
 
-      {zip.job && <ZipFile job={zip.job} />}
+      {zip.job && <ZipFile key={zip.job.id} job={zip.job} follow={zip.follow} />}
 
       {loaded && (
         <section className="card clip" aria-label="Messages">
           <div className="card-head" style={{ padding: '12px 20px' }}>
             <div role="status">
               <h2>{loaded.messages.length ? plural(loaded.messages.length, 'message') : 'No messages found'}</h2>
-              <span className="mute small">{[loaded.stopped && STOPPED[loaded.stopped], moved].filter(Boolean).join(' ')}</span>
+              <span className="mute small">{[loaded.stopped && STOPPED[loaded.stopped], loaded.unmarked && `Not marked as read yet. ${loaded.unmarked.group} moves when you download the file.`, moved].filter(Boolean).join(' ')}</span>
             </div>
             {!!loaded.messages.length && (
               <div className="line wrap">
                 <Segments label="File format" options={FORMATS} value={format} onChange={setFormat} />
-                <button type="button" className="btn pri" onClick={() => save(loaded.messages, format, loaded.name)}>Download file</button>
+                <button type="button" className="btn pri" disabled={busy} onClick={() => download(loaded)}>{loaded.unmarked ? 'Download and mark as read' : 'Download file'}</button>
               </div>
             )}
           </div>
@@ -580,8 +602,26 @@ export function Consumer({ cluster, snap }: PageProps) {
   )
 }
 
-function ZipFile({ job }: { job: Job }) {
-  const { files = [], bytes = 0, stopped, advancing, advanced, advanceError } = job.details
+function ZipFile({ job, follow }: { job: Job; follow: (j: Job) => void }) {
+  const { files = [], bytes = 0, stopped, advanced, advanceError } = job.details
+  // Kept, so that it can be saved again after the server has deleted its copy.
+  const [file, setFile] = useState<Blob>()
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const act = async (what: string, work: () => Promise<void>) => {
+    setBusy(what)
+    setError('')
+    await work().catch((e) => setError(e.message))
+    setBusy('')
+  }
+  /** Tells the server that the file has arrived. It deletes its copy and moves the group, if that was asked for. */
+  const confirm = async () => follow(await api<Job>(`/jobs/${job.id}/saved`, { method: 'POST' }))
+  const download = async () => {
+    const whole = file ?? (await zipOf(job))
+    setFile(whole)
+    hand(whole, `${job.name}.zip`)
+    if (!job.downloaded) await confirm()
+  }
   const headline =
     job.status === 'failed' ? 'The zip file could not be made' : job.status === 'running' ? `${n0(job.done)} messages packed` : job.done ? `${plural(job.done, 'message')} in ${plural(files.length, 'file')}` : 'No messages found'
   return (
@@ -594,16 +634,23 @@ function ZipFile({ job }: { job: Job }) {
               ? `Downloaded, and deleted from the server.${advanced ? ` Marked as read for ${advanced}.` : ''}`
               : job.ready
                 ? `${size(bytes).join(' ')}, made in ${seconds(job.ms)}, ${n0(job.perSecond)} messages a second.${stopped ? ` ${ZIP_STOPPED[stopped]}` : ''}`
-                : advancing
-                  ? `Downloaded. Marking the messages as read for ${advancing}.`
+                : job.status === 'done' && !!job.done
+                  ? 'No longer on the server, because it was not downloaded in time or newer files needed the space. Create it again.'
                   : ''}
           </span>
         </div>
-        {job.ready && !!job.done && <a className="btn pri" href={`/api/jobs/${job.id}/file`} download>Download zip file</a>}
+        <div className="line">
+          {advanceError && <button type="button" className="btn" disabled={!!busy} onClick={() => act('Marking', confirm)}>Mark as read</button>}
+          {!!job.done && (job.ready || file) && (
+            <button type="button" className={job.downloaded ? 'btn' : 'btn pri'} disabled={!!busy} onClick={() => act('Downloading', download)}>
+              {busy || (job.downloaded ? 'Save again' : 'Download zip file')}
+            </button>
+          )}
+        </div>
       </div>
       <div className="job pad" style={{ paddingTop: 0 }}>
         {job.status === 'running' && <Bar label="Messages packed" part={job.done / job.total} />}
-        {(job.error || advanceError) && <p className="error">{job.error ?? `Not marked as read: ${advanceError}`}</p>}
+        {(error || job.error || advanceError) && <p className="error" role="alert">{error || (job.error ?? `Not marked as read: ${advanceError}`)}</p>}
         {files.length > 0 && (
           <table className="t">
             <thead>
